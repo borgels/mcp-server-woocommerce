@@ -2,6 +2,7 @@ import type { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { createHmac, createHash } from 'node:crypto';
 import { z } from 'zod/v4';
 import {
+  DELETE_TOOL_ANNOTATIONS,
   READ_TOOL_ANNOTATIONS,
   UNTRUSTED_CONTENT_NOTE,
   UNTRUSTED_RESULT_NOTE,
@@ -16,10 +17,13 @@ import {
   addOrderNote,
   checkConnection,
   createDraftProduct,
+  deleteCoupon,
+  deleteProduct,
   getCustomer,
   getOrder,
   getProduct,
   getSalesReport,
+  listCoupons,
   listCustomers,
   listOrderNotes,
   listOrderRefunds,
@@ -45,7 +49,7 @@ import {
 } from '../woocommerce/policy.js';
 import { CURRENCY_PATTERN, isAmount, isCurrency, isIsoDate, isRecordId, MAX_AMOUNT, PRICE_PATTERN } from '../woocommerce/values.js';
 
-type ToolAnnotations = typeof READ_TOOL_ANNOTATIONS | typeof WRITE_TOOL_ANNOTATIONS;
+type ToolAnnotations = typeof READ_TOOL_ANNOTATIONS | typeof WRITE_TOOL_ANNOTATIONS | typeof DELETE_TOOL_ANNOTATIONS;
 
 /**
  * One upstream request a tool may make: `read` or `write`, the HTTP method
@@ -55,7 +59,7 @@ type ToolAnnotations = typeof READ_TOOL_ANNOTATIONS | typeof WRITE_TOOL_ANNOTATI
  */
 export interface UpstreamOperation {
   access: 'read' | 'write';
-  method: 'GET' | 'POST' | 'PUT';
+  method: 'GET' | 'POST' | 'PUT' | 'DELETE';
   path: string;
 }
 
@@ -65,10 +69,10 @@ export interface RedactingClient extends UpstreamClient {
 }
 
 /** What a write tool does. */
-export type WooCommerceChangeAction = 'create' | 'update' | 'set_status' | 'add_note' | 'record_refund' | 'refund_payment';
+export type WooCommerceChangeAction = 'create' | 'update' | 'set_status' | 'add_note' | 'record_refund' | 'refund_payment' | 'delete';
 
 /** The kind of record a write tool touches. */
-export type WooCommerceChangeRecord = 'order' | 'order_note' | 'refund' | 'product' | 'customer';
+export type WooCommerceChangeRecord = 'order' | 'order_note' | 'refund' | 'product' | 'customer' | 'coupon';
 
 /**
  * The type a logged value must have; anything else is left out of the values.
@@ -367,10 +371,27 @@ export const WOOCOMMERCE_TOOLS: ToolDefinition[] = [
     upstream: [{ access: 'read', method: 'GET', path: '/customers/{customerId}' }],
     handler: async (client, input) => getCustomer(client, input),
   }),
+  defineTool({
+    name: 'woocommerce_list_coupons',
+    title: 'List coupons (WooCommerce)',
+    description:
+      'Coupons, one page at a time: code, amount, discount type, expiry date, usage limit and how many times each was used. Who used a coupon is left out.',
+    inputShape: {
+      search: text(100).optional().describe('Text to search for.'),
+      code: text(100).optional().describe('One coupon code.'),
+      orderby: z.enum(['date', 'modified', 'id', 'title']).optional(),
+      ...pageShape,
+    },
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Listed coupons.',
+    upstream: [{ access: 'read', method: 'GET', path: '/coupons' }],
+    handler: async (client, input) => listCoupons(client, input),
+  }),
 
   // -------------------------------------------------------------------------
-  // Writes. No tool deletes, refunds money through a payment gateway, creates or changes coupons, users, settings or
-  // payment methods, sends a customer note or uses a batch endpoint.
+  // Writes. No tool creates or changes coupons, users, settings or payment methods, sends a customer note or uses a
+  // batch endpoint. The delete tools come last and delete only what has no history in the shop.
 
   defineTool({
     name: 'woocommerce_update_order_status',
@@ -481,6 +502,41 @@ export const WOOCOMMERCE_TOOLS: ToolDefinition[] = [
     change: change('update', 'customer', { customerId: 'recordId' }),
     check: atLeastOneChange(['first_name', 'last_name', 'billing', 'shipping']),
     handler: async (client, input) => updateCustomer(client, input),
+  }),
+
+  // -------------------------------------------------------------------------
+  // Deletes. Each reads the record first and refuses one with history; marked destructive.
+
+  defineTool({
+    name: 'woocommerce_delete_product',
+    title: 'Delete product without sales (WooCommerce)',
+    description: `Move a product that has never been sold to the shop's trash, where a person can restore it in WordPress until the trash is emptied (after 30 days by default). Reads the product and the shop's orders first, and refuses a product that is already in the trash, has sold, or is on any order: a product with orders has history and is not deleted here. Variations of a variable product go with it. ${WRITE_NOTE}`,
+    inputShape: { productId: recordId('The product id.') },
+    annotations: DELETE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Moved product to the trash.',
+    upstream: [
+      { access: 'read', method: 'GET', path: '/products/{productId}' },
+      { access: 'read', method: 'GET', path: '/orders' },
+      { access: 'write', method: 'DELETE', path: '/products/{productId}' },
+    ],
+    change: change('delete', 'product', { productId: 'recordId' }),
+    handler: async (client, input) => deleteProduct(client, input),
+  }),
+  defineTool({
+    name: 'woocommerce_delete_coupon',
+    title: 'Delete unused coupon (WooCommerce)',
+    description: `Move a coupon that has never been used to the shop's trash, where a person can restore it in WordPress until the trash is emptied (after 30 days by default). Reads the coupon first and refuses one that is already in the trash or has been used: a used coupon has history and is not deleted here. ${WRITE_NOTE}`,
+    inputShape: { couponId: recordId('The coupon id, from list_coupons.') },
+    annotations: DELETE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Moved coupon to the trash.',
+    upstream: [
+      { access: 'read', method: 'GET', path: '/coupons/{couponId}' },
+      { access: 'write', method: 'DELETE', path: '/coupons/{couponId}' },
+    ],
+    change: change('delete', 'coupon', { couponId: 'recordId' }),
+    handler: async (client, input) => deleteCoupon(client, input),
   }),
 ];
 

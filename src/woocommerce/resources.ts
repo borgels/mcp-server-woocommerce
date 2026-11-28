@@ -161,6 +161,26 @@ const customer = z.object({
   shipping: address.optional(),
 });
 
+/** A coupon, after the documentation's property table. used_by (the e-mails and ids of those who used it) is left out. */
+const coupon = z.object({
+  id,
+  code: text(200).optional(),
+  amount: amount.optional(),
+  status: slug.optional(),
+  discount_type: slug.optional(),
+  description: text(10_000).optional(),
+  date_created: dateTime.optional(),
+  date_modified: dateTime.optional(),
+  date_expires: dateTime.optional(),
+  usage_count: z.number().int().min(0).optional(),
+  usage_limit: z.number().int().min(0).nullable().optional(),
+  usage_limit_per_user: z.number().int().min(0).nullable().optional(),
+  individual_use: z.boolean().optional(),
+  free_shipping: z.boolean().optional(),
+  minimum_amount: optionalAmount.optional(),
+  maximum_amount: optionalAmount.optional(),
+});
+
 const salesTotals = z.object({
   sales: amount.optional(),
   orders: z.number().int().min(0).optional(),
@@ -617,6 +637,81 @@ export async function updateCustomer(client: UpstreamClient, input: Json & { cus
   // The answer must be the customer with every value sent, in the addresses too.
   if (!confirms(updated, changes)) throw new UnexpectedAnswerError();
   return updated;
+}
+
+// ---------------------------------------------------------------------------
+// Coupons
+
+const COUPON_ROW = [
+  'id',
+  'code',
+  'amount',
+  'status',
+  'discount_type',
+  'date_expires',
+  'usage_count',
+  'usage_limit',
+  'individual_use',
+  'free_shipping',
+  'minimum_amount',
+] as const;
+
+export const COUPON_FILTERS = ['search', 'code'] as const;
+
+/** Coupons, one page at a time: code, amount, type, expiry and how many times each was used. */
+export async function listCoupons(client: UpstreamClient, input: Json): Promise<Json> {
+  const { rows, paging } = await page(client, '/coupons', coupon, listQuery(input, COUPON_FILTERS));
+  return { coupons: rows.map(row => pick(row, COUPON_ROW)), paging };
+}
+
+// ---------------------------------------------------------------------------
+// Deletes. Each reads the record first and deletes only what has no history in the shop; a check that cannot be
+// made deletes nothing. A product and a coupon go to the shop's trash (force false), where a person can restore them
+// in WordPress until the trash is emptied. Order notes are not deleted: WooCommerce writes its own history notes
+// (status changes, stock adjustments) in the staff member's name, and nothing in the answer tells them apart.
+
+/**
+ * Move a product without sales to the trash. Refuses, without deleting, a
+ * product that is already in the trash, that has sold (total_sales above 0
+ * or not given), or that is on any order (one order with the product is
+ * enough). The answer must be the same product, now in the trash.
+ */
+export async function deleteProduct(client: UpstreamClient, input: { productId: number }): Promise<Json> {
+  const path = idPath('products', input.productId, 'productId');
+  return serialised(`${client.shopIdentity()}:product:${input.productId}`, async () => {
+    const current = parse(product, await get(client, path), input.productId);
+    if (current.status === 'trash') throw new Error('Refused: the product is already in the trash. Nothing was deleted.');
+    const sold = current.total_sales === undefined ? undefined : Number(current.total_sales);
+    if (sold === undefined || !Number.isSafeInteger(sold)) throw new UnexpectedAnswerError();
+    if (sold > 0) throw new Error('Refused: the product has been sold, so it has history in the shop. Nothing was deleted.');
+    const orders = await page(client, '/orders', order, { product: input.productId, per_page: 1 });
+    if (orders.rows.length > 0 || (orders.paging.total ?? 0) > 0) {
+      throw new Error('Refused: the product is on an order, so it has history in the shop. Nothing was deleted.');
+    }
+    const deleted = parse(product, nestedFailuresAsStatus(await client.delete(path, { force: false })), input.productId);
+    if (deleted.status !== 'trash') throw new UnexpectedAnswerError();
+    return { ...pick(deleted, ['id', 'name', 'sku', 'status']), trashed: true };
+  });
+}
+
+/**
+ * Move a coupon that was never used to the trash. Refuses, without
+ * deleting, a coupon whose usage count is above 0 or not given. The answer
+ * must be the same coupon, and in the trash when it gives a status.
+ */
+export async function deleteCoupon(client: UpstreamClient, input: { couponId: number }): Promise<Json> {
+  const path = idPath('coupons', input.couponId, 'couponId');
+  return serialised(`${client.shopIdentity()}:coupon:${input.couponId}`, async () => {
+    const current = parse(coupon, await get(client, path), input.couponId);
+    if (current.status === 'trash') throw new Error('Refused: the coupon is already in the trash. Nothing was deleted.');
+    if (current.usage_count === undefined) throw new UnexpectedAnswerError();
+    if (current.usage_count > 0) {
+      throw new Error('Refused: the coupon has been used, so it has history in the shop. Nothing was deleted.');
+    }
+    const deleted = parse(coupon, nestedFailuresAsStatus(await client.delete(path, { force: false })), input.couponId);
+    if (deleted.status !== undefined && deleted.status !== 'trash') throw new UnexpectedAnswerError();
+    return { ...pick(deleted, ['id', 'code']), trashed: true };
+  });
 }
 
 // ---------------------------------------------------------------------------

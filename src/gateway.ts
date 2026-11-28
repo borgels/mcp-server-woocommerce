@@ -52,9 +52,14 @@ import {
  * instance.
  *
  * What no policy can turn on: a request outside the client's fixed list of
- * writes (src/woocommerce/client.ts, ALLOWED_WRITES). There is no DELETE, no
- * batch endpoint, and no tool that changes settings, users, coupons or
- * payment methods. One tool moves money: refund_payment has the order's
+ * writes (src/woocommerce/client.ts, ALLOWED_WRITES). There is no batch
+ * endpoint, and no tool that changes settings, users, coupons or payment
+ * methods. Two tools delete, each only what has no history in the shop and
+ * after reading it first: delete_product (a product never sold or ordered)
+ * and delete_coupon (a coupon never used), both to the trash. They are
+ * riskLevel 'destructive'. Order notes are never deleted: WooCommerce writes
+ * its own history notes in the staff member's name, so a free note cannot be
+ * told apart. One tool moves money: refund_payment has the order's
  * payment gateway pay a refund back (api_refund true). It is marked
  * requiresConfirmation and movesMoney, so a host can have a person confirm
  * each call outside the chat; record_refund records a refund without moving

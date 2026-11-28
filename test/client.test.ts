@@ -94,7 +94,7 @@ describe('WooCommerceClient', () => {
     expect(text).not.toContain(basic);
   });
 
-  it('sends only the writes on its fixed list, and never a DELETE', async () => {
+  it('sends only the writes on its fixed list, and only the two DELETEs of the delete tools', async () => {
     const fetchImpl = makeFetch(() => jsonResponse({ id: 1 }, 200));
     const client = makeClient(fetchImpl);
     await expect(client.post('/orders', {})).rejects.toThrow('Refused');
@@ -105,10 +105,18 @@ describe('WooCommerceClient', () => {
     await expect(client.post('/customers', {})).rejects.toThrow('Refused');
     await expect(client.post('/payment_gateways/x', {})).rejects.toThrow('Refused');
     await expect(client.put('/orders/abc', {})).rejects.toThrow('Refused');
+    await expect(client.delete('/orders/1')).rejects.toThrow('Refused');
+    await expect(client.delete('/customers/21')).rejects.toThrow('Refused');
+    await expect(client.delete('/orders/1/refunds/2')).rejects.toThrow('Refused');
+    await expect(client.delete('/orders/1/notes/2')).rejects.toThrow('Refused');
+    await expect(client.delete('/products/batch')).rejects.toThrow('Refused');
+    await expect(client.delete('/products/1/variations/2')).rejects.toThrow('Refused');
+    await expect(client.delete('/settings/general/x')).rejects.toThrow('Refused');
     expect(fetchImpl).not.toHaveBeenCalled();
     await expect(client.post('/orders/1/notes', {})).resolves.toEqual({ id: 1 });
     await expect(client.put('/customers/21', {})).resolves.toEqual({ id: 1 });
-    expect('delete' in client).toBe(false);
+    await expect(client.delete('/products/31', { force: false })).resolves.toEqual({ id: 1 });
+    await expect(client.delete('/coupons/5', { force: false })).resolves.toEqual({ id: 1 });
   });
 
   it('refuses unsafe shop addresses without echoing credentials', () => {

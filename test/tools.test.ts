@@ -177,10 +177,9 @@ describe('gateway export', () => {
   it('exposes tools without the prefix and with valid JSON Schemas', () => {
     for (const tool of wooCommerceGatewayTools) {
       expect(tool.name.startsWith('woocommerce_')).toBe(false);
-      // Reads are on by default; writes are 'write' (none deletes) and off by default.
-      expect([tool.riskLevel, tool.enabledByDefault]).toEqual(
-        tool.riskLevel === 'read' ? ['read', true] : ['write', false],
-      );
+      // Reads are on by default; writes and deletes are off by default.
+      expect(tool.enabledByDefault).toBe(tool.riskLevel === 'read');
+      expect(['read', 'write', 'destructive']).toContain(tool.riskLevel);
     }
     expect(wooCommerceGatewayTools.filter(t => t.riskLevel === 'write').map(t => t.name)).toEqual([
       'update_order_status',
@@ -190,6 +189,10 @@ describe('gateway export', () => {
       'create_draft_product',
       'update_product',
       'update_customer',
+    ]);
+    expect(wooCommerceGatewayTools.filter(t => t.riskLevel === 'destructive').map(t => t.name)).toEqual([
+      'delete_product',
+      'delete_coupon',
     ]);
     const ajv = new Ajv({ strict: true });
     for (const tool of wooCommerceGatewayTools) {

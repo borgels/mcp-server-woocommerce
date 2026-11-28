@@ -192,6 +192,7 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   get_product: { productId: 31 },
   list_customers: { search: 'a' },
   get_customer: { customerId: 21 },
+  list_coupons: { code: 'SOMMER' },
   update_order_status: { orderId: 12, status: 'completed' },
   add_order_note: { orderId: 12, note: 'Packed' },
   record_refund: { orderId: 12, amount: 50, currency: 'DKK' },
@@ -199,6 +200,8 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   create_draft_product: { name: 'New product', regular_price: '100.00' },
   update_product: { productId: 31, stock_quantity: 4, manage_stock: true },
   update_customer: { customerId: 21, billing: { phone: '12345678' } },
+  delete_product: { productId: 31 },
+  delete_coupon: { couponId: 5 },
 };
 
 /** Answers that let every tool run to its end: a processing order of 100 DKK, a sales report, the record asked for. */
@@ -206,12 +209,21 @@ async function catalogFetch(input: string | URL | Request, init?: RequestInit): 
   const path = new URL(String(input)).pathname;
   const method = init?.method ?? 'GET';
   if (path.endsWith('/reports/sales')) return Response.json([{ total_sales: '100.00', net_sales: '80.00' }]);
+  if (method === 'DELETE' && /\/products\/\d+$/.test(path)) return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]), status: 'trash' });
+  if (method === 'DELETE') return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]) });
+  if (/\/coupons\/\d+$/.test(path)) return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]), code: 'sommer', usage_count: 0 });
+  if (/\/products\/\d+$/.test(path) && method === 'GET') return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]), status: 'draft', total_sales: 0 });
   const orderId = /\/orders\/(\d+)$/.exec(path)?.[1];
   if (orderId) {
     const status = method === 'PUT' ? (JSON.parse(String(init?.body)) as { status: string }).status : 'processing';
     return Response.json({ id: Number(orderId), status, currency: 'DKK', total: '100.00', refunds: [], line_items: [] });
   }
-  if (method === 'GET' && /\/orders$/.test(path)) return Response.json([{ id: 1, status: 'processing' }]);
+  if (method === 'GET' && /\/orders$/.test(path)) {
+    // Orders with a product: none, so delete_product can run to its end.
+    if (new URL(String(input)).searchParams.has('product')) return Response.json([]);
+    return Response.json([{ id: 1, status: 'processing' }]);
+  }
+  if (method === 'GET' && /\/coupons$/.test(path)) return Response.json([{ id: 1, code: 'sommer', usage_count: 0 }]);
   if (method === 'GET' && /\/(products|customers|notes|refunds)$/.test(path)) return Response.json([{ id: 1 }]);
   const recordId = /\/(\d+)$/.exec(path)?.[1];
   if (method === 'POST' && path.endsWith('/products')) return Response.json({ id: 1, status: 'draft' });

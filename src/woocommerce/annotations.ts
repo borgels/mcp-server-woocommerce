@@ -7,15 +7,27 @@ export const READ_TOOL_ANNOTATIONS = {
 
 /**
  * Write tools that create a draft product, change the fields given on a
- * record, change an order's status, add a private order note or record a
- * refund in the shop without paying money back. None deletes anything;
- * repeating a create makes a duplicate. Deletion is not offered at all: the
- * client has no DELETE.
+ * record, change an order's status, add a private order note, or record or
+ * pay back a refund. None deletes anything; repeating a create makes a
+ * duplicate.
  */
 export const WRITE_TOOL_ANNOTATIONS = {
   readOnlyHint: false,
   destructiveHint: false,
   idempotentHint: false,
+  openWorldHint: true,
+} as const;
+
+/**
+ * Delete tools: a product without sales and a coupon that was never used go
+ * to the shop's trash. Each reads the record first and refuses one with
+ * history. Marked destructive,
+ * so a host treats each call as a deletion.
+ */
+export const DELETE_TOOL_ANNOTATIONS = {
+  readOnlyHint: false,
+  destructiveHint: true,
+  idempotentHint: true,
   openWorldHint: true,
 } as const;
 
