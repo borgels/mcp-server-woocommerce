@@ -63,7 +63,7 @@ export interface Page<T> {
   totalPages?: number;
 }
 
-type HttpMethod = 'GET' | 'POST' | 'PUT';
+type HttpMethod = 'GET' | 'POST' | 'PUT' | 'DELETE';
 
 /**
  * The header that carries the credentials: HTTP Basic auth with the consumer
@@ -78,16 +78,22 @@ export const API_PATH = '/wp-json/wc/v3';
 
 /**
  * The only writes the client sends: method and path (relative to the API
- * path). Anything else, a DELETE among them, is refused before it is sent,
- * whatever a tool or a policy says. The client has no delete method at all.
+ * path). Anything else is refused before it is sent, whatever a tool or a
+ * policy says. The DELETEs are the three the delete tools make, each after
+ * the tool has read the record and found it has no history: a product
+ * (moved to the trash), a coupon (moved to the trash) and a private note on
+ * an order.
  */
-export const ALLOWED_WRITES: ReadonlyArray<{ method: 'POST' | 'PUT'; path: RegExp }> = [
+export const ALLOWED_WRITES: ReadonlyArray<{ method: 'POST' | 'PUT' | 'DELETE'; path: RegExp }> = [
   { method: 'PUT', path: /^\/orders\/\d+$/ },
   { method: 'POST', path: /^\/orders\/\d+\/notes$/ },
   { method: 'POST', path: /^\/orders\/\d+\/refunds$/ },
   { method: 'POST', path: /^\/products$/ },
   { method: 'PUT', path: /^\/products\/\d+$/ },
   { method: 'PUT', path: /^\/customers\/\d+$/ },
+  { method: 'DELETE', path: /^\/products\/\d+$/ },
+  { method: 'DELETE', path: /^\/coupons\/\d+$/ },
+  { method: 'DELETE', path: /^\/orders\/\d+\/notes\/\d+$/ },
 ];
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
@@ -145,6 +151,8 @@ export interface UpstreamClient {
   getPage<T>(path: string, query?: Record<string, QueryValue>): Promise<Page<T>>;
   post<T>(path: string, body?: unknown, query?: Record<string, QueryValue>): Promise<T>;
   put<T>(path: string, body?: unknown): Promise<T>;
+  /** A DELETE, with the query the API documents for it (force). Only the paths in ALLOWED_WRITES are sent. */
+  delete<T>(path: string, query?: Record<string, QueryValue>): Promise<T>;
   /**
    * The shop, for serialising writes to one order in this process: the same
    * for every key of the shop, and holding no credential.
@@ -166,6 +174,7 @@ export function readOnlyClient(client: UpstreamClient, toolName: string): Upstre
     getPage: (path, query) => client.getPage(path, query),
     post: refuse('POST'),
     put: refuse('PUT'),
+    delete: refuse('DELETE'),
     shopIdentity: () => client.shopIdentity(),
   };
 }
@@ -265,6 +274,10 @@ export class WooCommerceClient implements UpstreamClient {
 
   async put<T>(path: string, body?: unknown): Promise<T> {
     return (await this.request<T>('PUT', this.buildUrl(path), body)).body;
+  }
+
+  async delete<T>(path: string, query?: Record<string, QueryValue>): Promise<T> {
+    return (await this.request<T>('DELETE', this.buildUrl(path, query))).body;
   }
 
   buildUrl(path: string, query?: Record<string, QueryValue>): string {
