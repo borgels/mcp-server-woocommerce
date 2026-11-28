@@ -18,7 +18,6 @@ import {
   checkConnection,
   createDraftProduct,
   deleteCoupon,
-  deleteOrderNote,
   deleteProduct,
   getCustomer,
   getOrder,
@@ -538,21 +537,6 @@ export const WOOCOMMERCE_TOOLS: ToolDefinition[] = [
     ],
     change: change('delete', 'coupon', { couponId: 'recordId' }),
     handler: async (client, input) => deleteCoupon(client, input),
-  }),
-  defineTool({
-    name: 'woocommerce_delete_order_note',
-    title: 'Delete private order note (WooCommerce)',
-    description: `Delete a private note on an order. This cannot be undone: order notes have no trash. Reads the note first and refuses a note the customer was sent and a note the shop wrote itself (such as a status change), which are the order's history. ${WRITE_NOTE}`,
-    inputShape: { orderId: recordId('The order id.'), noteId: recordId('The note id, from list_order_notes.') },
-    annotations: DELETE_TOOL_ANNOTATIONS,
-    returnsUpstreamContent: true,
-    summary: 'Deleted order note.',
-    upstream: [
-      { access: 'read', method: 'GET', path: '/orders/{orderId}/notes/{noteId}' },
-      { access: 'write', method: 'DELETE', path: '/orders/{orderId}/notes/{noteId}' },
-    ],
-    change: change('delete', 'order_note', { orderId: 'recordId', noteId: 'recordId' }),
-    handler: async (client, input) => deleteOrderNote(client, input),
   }),
 ];
 

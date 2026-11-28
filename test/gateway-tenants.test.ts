@@ -202,7 +202,6 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   update_customer: { customerId: 21, billing: { phone: '12345678' } },
   delete_product: { productId: 31 },
   delete_coupon: { couponId: 5 },
-  delete_order_note: { orderId: 12, noteId: 3 },
 };
 
 /** Answers that let every tool run to its end: a processing order of 100 DKK, a sales report, the record asked for. */
@@ -212,7 +211,6 @@ async function catalogFetch(input: string | URL | Request, init?: RequestInit): 
   if (path.endsWith('/reports/sales')) return Response.json([{ total_sales: '100.00', net_sales: '80.00' }]);
   if (method === 'DELETE' && /\/products\/\d+$/.test(path)) return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]), status: 'trash' });
   if (method === 'DELETE') return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]) });
-  if (/\/notes\/\d+$/.test(path)) return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]), author: 'Mette', customer_note: false });
   if (/\/coupons\/\d+$/.test(path)) return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]), code: 'sommer', usage_count: 0 });
   if (/\/products\/\d+$/.test(path) && method === 'GET') return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]), status: 'draft', total_sales: 0 });
   const orderId = /\/orders\/(\d+)$/.exec(path)?.[1];

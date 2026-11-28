@@ -2,7 +2,7 @@
 
 ## 0.5.0
 
-- Three delete tools, annotated destructive (`riskLevel: 'destructive'`), each
+- Two delete tools, annotated destructive (`riskLevel: 'destructive'`), each
   deleting only what has no history in the shop after reading it first:
   - `woocommerce_delete_product` moves a product to the trash
     (`force: false`). It refuses a product that is in the trash, has
@@ -10,13 +10,13 @@
     with the `product` filter is enough).
   - `woocommerce_delete_coupon` moves a coupon to the trash (`force: false`).
     It refuses a coupon that is in the trash or has `usage_count` above 0 or
-    not given.
-  - `woocommerce_delete_order_note` deletes a private order note for good
-    (`force: true`). It refuses a note the customer was sent and a note the
-    shop wrote itself (`author` `system`).
+    not given, and an answer with another status than `trash` is a failure.
+- Order notes are not deleted: WooCommerce writes its own history notes
+  (status changes, stock adjustments) in the staff member's name, and the
+  answer cannot tell them from a free note.
 - New read tool `woocommerce_list_coupons` (code, amount, type, expiry, usage
   limit and count; `used_by` is left out), so a coupon can be found.
-- The client's fixed list of writes has exactly three DELETE paths, one per
+- The client's fixed list of writes has exactly two DELETE paths, one per
   delete tool; `UpstreamClient` has a `delete` method, and the read-only view
   refuses it.
 - Change action `delete` and record kind `coupon`.

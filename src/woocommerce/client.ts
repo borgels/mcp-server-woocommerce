@@ -79,10 +79,9 @@ export const API_PATH = '/wp-json/wc/v3';
 /**
  * The only writes the client sends: method and path (relative to the API
  * path). Anything else is refused before it is sent, whatever a tool or a
- * policy says. The DELETEs are the three the delete tools make, each after
- * the tool has read the record and found it has no history: a product
- * (moved to the trash), a coupon (moved to the trash) and a private note on
- * an order.
+ * policy says. The DELETEs are the two the delete tools make, each after
+ * the tool has read the record and found it has no history: a product and a
+ * coupon, both moved to the trash.
  */
 export const ALLOWED_WRITES: ReadonlyArray<{ method: 'POST' | 'PUT' | 'DELETE'; path: RegExp }> = [
   { method: 'PUT', path: /^\/orders\/\d+$/ },
@@ -93,7 +92,6 @@ export const ALLOWED_WRITES: ReadonlyArray<{ method: 'POST' | 'PUT' | 'DELETE'; 
   { method: 'PUT', path: /^\/customers\/\d+$/ },
   { method: 'DELETE', path: /^\/products\/\d+$/ },
   { method: 'DELETE', path: /^\/coupons\/\d+$/ },
-  { method: 'DELETE', path: /^\/orders\/\d+\/notes\/\d+$/ },
 ];
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;

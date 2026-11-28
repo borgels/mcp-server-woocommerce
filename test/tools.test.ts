@@ -193,7 +193,6 @@ describe('gateway export', () => {
     expect(wooCommerceGatewayTools.filter(t => t.riskLevel === 'destructive').map(t => t.name)).toEqual([
       'delete_product',
       'delete_coupon',
-      'delete_order_note',
     ]);
     const ajv = new Ajv({ strict: true });
     for (const tool of wooCommerceGatewayTools) {

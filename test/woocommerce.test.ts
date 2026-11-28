@@ -363,12 +363,12 @@ describe('writes', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('declares only writes the client allows, the three deletes only on the delete tools, and no batch or setting', () => {
+  it('declares only writes the client allows, the two deletes only on the delete tools, and no batch or setting', () => {
     for (const entry of wooCommerceToolCatalog) {
       for (const operation of entry.upstream.filter(op => op.access === 'write')) {
         if (operation.method === 'DELETE') {
           expect(entry.riskLevel).toBe('destructive');
-          expect(operation.path).toMatch(/^\/(products\/\{productId\}|coupons\/\{couponId\}|orders\/\{orderId\}\/notes\/\{noteId\})$/);
+          expect(operation.path).toMatch(/^\/(products\/\{productId\}|coupons\/\{couponId\})$/);
         } else {
           expect(['POST', 'PUT']).toContain(operation.method);
           expect(operation.path).toMatch(/^\/(orders\/\{orderId\}(\/notes|\/refunds)?|products(\/\{productId\})?|customers\/\{customerId\})$/);
@@ -380,12 +380,11 @@ describe('writes', () => {
 
 describe('deletes', () => {
   const PRODUCT = { id: 31, name: 'Kop', sku: 'KOP-1', status: 'draft', total_sales: 0 };
-  const NOTE = { id: 3, author: 'Mette', customer_note: false, note: 'Pakket' };
   const COUPON = { id: 5, code: 'sommer', amount: '10.00', usage_count: 0, used_by: ['jens@example.test'] };
 
   it('are marked destructive, off by default, and change nothing but the record asked for', () => {
     const deletes = wooCommerceToolCatalog.filter(entry => entry.riskLevel === 'destructive');
-    expect(deletes.map(entry => entry.name)).toEqual(['delete_product', 'delete_coupon', 'delete_order_note']);
+    expect(deletes.map(entry => entry.name)).toEqual(['delete_product', 'delete_coupon']);
     for (const entry of deletes) {
       expect(entry.enabledByDefault).toBe(false);
       expect(entry.requiresConfirmation).toBe(false);
@@ -439,6 +438,9 @@ describe('deletes', () => {
     expect(calls.map(c => `${c.method} ${c.path}`)).toEqual(['GET /coupons/5', 'DELETE /coupons/5']);
     expect(calls[1]?.query.get('force')).toBe('false');
 
+    const notTrashed = shop({ 'GET /coupons/5': COUPON, 'DELETE /coupons/5': { ...COUPON, status: 'publish' } });
+    expect((await call(notTrashed.gw, 'delete_coupon', { couponId: 5 })).isError).toBe(true);
+
     for (const current of [{ ...COUPON, usage_count: 1 }, { id: 5, code: 'sommer' }, { ...COUPON, status: 'trash' }]) {
       const used = shop({ 'GET /coupons/5': current, 'DELETE /coupons/5': COUPON });
       expect((await call(used.gw, 'delete_coupon', { couponId: 5 })).isError).toBe(true);
@@ -454,25 +456,10 @@ describe('deletes', () => {
     expect(JSON.stringify(result.structuredContent)).not.toMatch(/jens@|used_by/);
   });
 
-  it('deletes a private note the staff wrote, for good, and refuses a customer note or a note the shop wrote itself', async () => {
-    const { gw, calls } = shop({ 'GET /orders/727/notes/3': NOTE, 'DELETE /orders/727/notes/3': NOTE });
-    const result = await call(gw, 'delete_order_note', { orderId: 727, noteId: 3 });
-    expect(result.isError).toBeUndefined();
-    expect(result.structuredContent).toEqual({ id: 3, orderId: 727, deleted: true });
-    expect(calls.map(c => `${c.method} ${c.path}`)).toEqual(['GET /orders/727/notes/3', 'DELETE /orders/727/notes/3']);
-    expect(calls[1]?.query.get('force')).toBe('true');
-
-    for (const current of [
-      { ...NOTE, customer_note: true },
-      { id: 3, author: 'Mette' },
-      { ...NOTE, author: 'system' },
-      { id: 3, customer_note: false },
-      { ...NOTE, id: 4 },
-    ]) {
-      const refused = shop({ 'GET /orders/727/notes/3': current, 'DELETE /orders/727/notes/3': NOTE });
-      expect((await call(refused.gw, 'delete_order_note', { orderId: 727, noteId: 3 })).isError, JSON.stringify(current)).toBe(true);
-      expect(refused.calls.some(c => c.method === 'DELETE')).toBe(false);
-    }
+  it('never delete an order note: there is no such tool and the client refuses the path', async () => {
+    expect(wooCommerceToolCatalog.some(entry => entry.name.includes('note') && entry.riskLevel === 'destructive')).toBe(false);
+    const { gw } = shop({});
+    expect((await call(gw, 'delete_order_note', { orderId: 727, noteId: 3 })).isError).toBe(true);
   });
 
   it('are off when writes are off, and nothing is read or deleted', async () => {
@@ -489,9 +476,9 @@ describe('deletes', () => {
   });
 
   it('give the host the record id to log, and nothing else', () => {
-    expect(resolveWooCommerceChange('delete_order_note', { orderId: 727, noteId: 3 })).toEqual({
+    expect(resolveWooCommerceChange('delete_product', { productId: 31 })).toEqual({
       ok: true,
-      change: { tool: 'delete_order_note', action: 'delete', record: 'order_note', movesMoney: false, requiresConfirmation: false, values: { orderId: 727, noteId: 3 } },
+      change: { tool: 'delete_product', action: 'delete', record: 'product', movesMoney: false, requiresConfirmation: false, values: { productId: 31 } },
     });
     expect(resolveWooCommerceChange('delete_coupon', { couponId: 5 })).toMatchObject({ ok: true, change: { record: 'coupon', values: { couponId: 5 } } });
   });

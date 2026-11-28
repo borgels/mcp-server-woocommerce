@@ -20,8 +20,8 @@ export const WRITE_TOOL_ANNOTATIONS = {
 
 /**
  * Delete tools: a product without sales and a coupon that was never used go
- * to the shop's trash, and a private order note is deleted for good. Each
- * reads the record first and refuses one with history. Marked destructive,
+ * to the shop's trash. Each reads the record first and refuses one with
+ * history. Marked destructive,
  * so a host treats each call as a deletion.
  */
 export const DELETE_TOOL_ANNOTATIONS = {

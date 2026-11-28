@@ -667,7 +667,8 @@ export async function listCoupons(client: UpstreamClient, input: Json): Promise<
 // ---------------------------------------------------------------------------
 // Deletes. Each reads the record first and deletes only what has no history in the shop; a check that cannot be
 // made deletes nothing. A product and a coupon go to the shop's trash (force false), where a person can restore them
-// in WordPress until the trash is emptied. A private order note is deleted for good (notes have no trash).
+// in WordPress until the trash is emptied. Order notes are not deleted: WooCommerce writes its own history notes
+// (status changes, stock adjustments) in the staff member's name, and nothing in the answer tells them apart.
 
 /**
  * Move a product without sales to the trash. Refuses, without deleting, a
@@ -696,7 +697,7 @@ export async function deleteProduct(client: UpstreamClient, input: { productId: 
 /**
  * Move a coupon that was never used to the trash. Refuses, without
  * deleting, a coupon whose usage count is above 0 or not given. The answer
- * must be the same coupon.
+ * must be the same coupon, and in the trash when it gives a status.
  */
 export async function deleteCoupon(client: UpstreamClient, input: { couponId: number }): Promise<Json> {
   const path = idPath('coupons', input.couponId, 'couponId');
@@ -708,28 +709,8 @@ export async function deleteCoupon(client: UpstreamClient, input: { couponId: nu
       throw new Error('Refused: the coupon has been used, so it has history in the shop. Nothing was deleted.');
     }
     const deleted = parse(coupon, nestedFailuresAsStatus(await client.delete(path, { force: false })), input.couponId);
+    if (deleted.status !== undefined && deleted.status !== 'trash') throw new UnexpectedAnswerError();
     return { ...pick(deleted, ['id', 'code']), trashed: true };
-  });
-}
-
-/**
- * Delete a private note on an order for good. Refuses, without deleting, a
- * note the customer was sent (customer_note true or not given) and a note
- * the shop wrote itself (author "system", such as a status change), which is
- * the order's history. The answer must be the same note.
- */
-export async function deleteOrderNote(client: UpstreamClient, input: { orderId: number; noteId: number }): Promise<Json> {
-  const path = `${idPath('orders', input.orderId, 'orderId')}/notes/${encodePathParam(String(input.noteId), 'noteId')}`;
-  return serialised(`${client.shopIdentity()}:order:${input.orderId}`, async () => {
-    const current = parse(orderNote, await get(client, path), input.noteId);
-    if (current.customer_note !== false) {
-      throw new Error('Refused: the note was sent to the customer, or it does not say. Nothing was deleted.');
-    }
-    if (current.author === undefined || current.author === 'system') {
-      throw new Error("Refused: the note was written by the shop itself and is part of the order's history. Nothing was deleted.");
-    }
-    const deleted = parse(orderNote, nestedFailuresAsStatus(await client.delete(path, { force: true })), input.noteId);
-    return { id: deleted.id, orderId: input.orderId, deleted: true };
   });
 }
 
