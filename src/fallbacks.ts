@@ -8,6 +8,15 @@
 /** The text of a result that was withheld. */
 export const RESULT_WITHHELD = 'Withheld: the answer held text that matches the key of this instance.';
 
+/** The text of a batch's result that was withheld: its rows may have been carried out. */
+export const BATCH_RESULT_WITHHELD =
+  'Withheld: the answer held text that matches the key of this instance. This was a batch: its rows may have been carried out, so check them in the system before repeating any of them.';
+
+/** The result a host gets instead of a batch's result that held a piece of the key. Never says that nothing changed. */
+export function withheldBatchResult(): { isError: true; content: Array<{ type: 'text'; text: string }> } {
+  return { isError: true, content: [{ type: 'text', text: BATCH_RESULT_WITHHELD }] };
+}
+
 /** The result a host gets instead of one that held a piece of the key. */
 export function withheldResult(): { isError: true; content: Array<{ type: 'text'; text: string }> } {
   return { isError: true, content: [{ type: 'text', text: RESULT_WITHHELD }] };
@@ -28,6 +37,7 @@ const ERROR_NAMES = ['ConfigError', 'Error'];
 export function fixedOutputs(): unknown[] {
   return [
     withheldResult(),
+    withheldBatchResult(),
     withheldAuditRecord(),
     `${JSON.stringify(withheldAuditRecord())}\n`,
     `${STDERR_WITHHELD}\n`,

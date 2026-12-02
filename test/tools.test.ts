@@ -189,8 +189,14 @@ describe('gateway export', () => {
       'create_draft_product',
       'update_product',
       'update_customer',
+      'update_products',
+      'update_order_statuses',
+      'create_draft_products',
+      'update_customers',
     ]);
     expect(wooCommerceGatewayTools.filter(t => t.riskLevel === 'destructive').map(t => t.name)).toEqual([
+      'delete_products',
+      'delete_coupons',
       'delete_product',
       'delete_coupon',
     ]);

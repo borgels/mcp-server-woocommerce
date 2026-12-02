@@ -11,7 +11,17 @@ import {
 import { assertAuditLogWritable, auditTarget, newRequestId, writeAuditEvent } from '../woocommerce/audit.js';
 import { readOnlyClient, type UpstreamClient } from '../woocommerce/client.js';
 import { formatUnknownError, redactDeep, type SecretRedactor } from '../errors.js';
-import { withheldResult } from '../fallbacks.js';
+import { withheldBatchResult, withheldResult } from '../fallbacks.js';
+import { batchChangedNothing, batchItems, batchOutputShape, batchSummary, MAX_BATCH_ITEMS, type BatchOutcome } from '../batch.js';
+import {
+  createDraftProducts,
+  deleteCoupons,
+  deleteProducts,
+  updateCustomers,
+  updateOrderStatuses,
+  updateProducts,
+  WOO_BATCH_CHUNK,
+} from '../woocommerce/batches.js';
 import { leaksSecret } from '../key-admission.js';
 import {
   addOrderNote,
@@ -123,6 +133,10 @@ export interface ToolDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
   inputShape: S;
   /** Strict object built from inputShape: unknown arguments are rejected. */
   inputSchema: z.ZodObject;
+  /** The fixed form of the tool's answer (MCP outputSchema), when it has one. */
+  outputShape?: z.ZodRawShape;
+  /** Strict object built from outputShape. */
+  outputSchema?: z.ZodObject;
   annotations: ToolAnnotations;
   /** Whether the result carries upstream content (vs. server metadata). */
   returnsUpstreamContent: boolean;
@@ -136,6 +150,12 @@ export interface ToolDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
   change?: WooCommerceChangeSpec;
   /** True when a person should confirm each call outside the chat before it runs: a refund that moves money. */
   requiresConfirmation?: boolean;
+  /**
+   * A batch tool (src/batch.ts): its input has `items` with 1 to `maxItems` rows, and its answer one outcome per row.
+   * `itemLogFields` names the fields of a row that a host may log per row before the call (ids, amounts, quantities
+   * and fixed values, never free text). Published as `batch` in the gateway catalog.
+   */
+  batch?: { maxItems: number; itemLogFields: readonly string[] };
   /** Cross-field checks the schema shape cannot express. Returns a refusal or undefined. */
   check?: (input: Record<string, unknown>) => string | undefined;
   /**
@@ -145,7 +165,7 @@ export interface ToolDefinition<S extends z.ZodRawShape = z.ZodRawShape> {
   handler: (client: UpstreamClient, input: z.infer<z.ZodObject<S>>) => Promise<unknown>;
 }
 
-function defineTool<S extends z.ZodRawShape>(definition: Omit<ToolDefinition<S>, 'inputSchema'>): ToolDefinition {
+function defineTool<S extends z.ZodRawShape>(definition: Omit<ToolDefinition<S>, 'inputSchema' | 'outputSchema'>): ToolDefinition {
   const description = definition.returnsUpstreamContent
     ? `${definition.description} ${UNTRUSTED_CONTENT_NOTE}`
     : definition.description;
@@ -153,6 +173,7 @@ function defineTool<S extends z.ZodRawShape>(definition: Omit<ToolDefinition<S>,
     ...definition,
     description,
     inputSchema: z.strictObject(definition.inputShape),
+    ...(definition.outputShape ? { outputSchema: z.strictObject(definition.outputShape) } : {}),
   } as unknown as ToolDefinition;
 }
 
@@ -220,6 +241,29 @@ function atLeastOneChange(fields: readonly string[]) {
 }
 
 const WRITE_NOTE = 'Off unless writes are enabled (WOOCOMMERCE_ENABLE_WRITES, or the gateway host policy enableWrites).';
+
+/** The text every batch tool's description ends with. */
+const BATCH_NOTE = `Up to ${MAX_BATCH_ITEMS} rows per call (items). Every row is checked before anything is sent, and two rows may not change the same record; the answer has one outcome per row: ok, failed (not changed, with the reason) or unknown (may have been changed: check it before repeating it). Repeat only failed rows.`;
+const BATCH_ENDPOINT_NOTE = `Sent through WooCommerce's batch endpoint, ${WOO_BATCH_CHUNK} rows per request; each row succeeds or fails on its own.`;
+
+/** The client's redactor, when it has one: a row's reason is redacted with it. */
+function redactorOf(client: UpstreamClient): SecretRedactor | undefined {
+  return (client as Partial<RedactingClient>).redactor;
+}
+
+const productUpdateRow = {
+  productId: recordId('The product id.'),
+  name: text(200).optional(),
+  status: z.enum(['draft', 'pending', 'private', 'publish']).optional(),
+  ...productFieldsShape,
+};
+const customerUpdateRow = {
+  customerId: recordId('The customer id.'),
+  first_name: text(100).optional(),
+  last_name: text(100).optional(),
+  billing: z.strictObject({ ...addressShape, phone: text(50).optional() }).optional(),
+  shipping: z.strictObject(addressShape).optional(),
+};
 
 export const WOOCOMMERCE_TOOLS: ToolDefinition[] = [
   defineTool({
@@ -390,8 +434,8 @@ export const WOOCOMMERCE_TOOLS: ToolDefinition[] = [
   }),
 
   // -------------------------------------------------------------------------
-  // Writes. No tool creates or changes coupons, users, settings or payment methods, sends a customer note or uses a
-  // batch endpoint. The delete tools come last and delete only what has no history in the shop.
+  // Writes. No tool creates or changes coupons, users, settings or payment methods, or sends a customer note. The
+  // batch tools use the batch endpoints for create and update only. The delete tools delete only what has no history.
 
   defineTool({
     name: 'woocommerce_update_order_status',
@@ -502,6 +546,117 @@ export const WOOCOMMERCE_TOOLS: ToolDefinition[] = [
     change: change('update', 'customer', { customerId: 'recordId' }),
     check: atLeastOneChange(['first_name', 'last_name', 'billing', 'shipping']),
     handler: async (client, input) => updateCustomer(client, input),
+  }),
+
+  // -------------------------------------------------------------------------
+  // Changes in batch (src/batch.ts): many rows of an everyday change in one call.
+
+  defineTool({
+    name: 'woocommerce_update_products',
+    title: 'Update products (WooCommerce)',
+    description: `Change the fields given on many products, as update_product does for one: name, SKU, prices, descriptions, stock or status. Fields left out stay as they are; variations are not changed here. ${BATCH_ENDPOINT_NOTE} ${BATCH_NOTE} ${WRITE_NOTE}`,
+    inputShape: { items: batchItems(z.strictObject(productUpdateRow)) },
+    outputShape: batchOutputShape(),
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Updated products.',
+    upstream: [{ access: 'write', method: 'POST', path: '/products/batch' }],
+    change: change('update', 'product', { items: 'count' }),
+    batch: {
+      maxItems: MAX_BATCH_ITEMS,
+      itemLogFields: ['productId', 'status', 'regular_price', 'sale_price', 'manage_stock', 'stock_quantity', 'stock_status'],
+    },
+    handler: async (client, input) => updateProducts(client, input.items, redactorOf(client)),
+  }),
+  defineTool({
+    name: 'woocommerce_update_order_statuses',
+    title: 'Change status of orders (WooCommerce)',
+    description: `Move many orders to processing, on-hold, completed or cancelled, as update_order_status does for one. Reads the orders first: an order that is not found, is refunded, failed or deleted, or already has the status refuses the whole call before anything is changed. WooCommerce may e-mail the customers as the shop's e-mail settings say. No money moves. ${BATCH_ENDPOINT_NOTE} ${BATCH_NOTE} ${WRITE_NOTE}`,
+    inputShape: {
+      items: batchItems(
+        z.strictObject({
+          orderId: recordId('The order id.'),
+          status: z.enum(SETTABLE_ORDER_STATUSES).describe('processing, on-hold, completed or cancelled.'),
+        }),
+      ),
+    },
+    outputShape: batchOutputShape(),
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Changed status of orders.',
+    upstream: [
+      { access: 'read', method: 'GET', path: '/orders' },
+      { access: 'write', method: 'POST', path: '/orders/batch' },
+    ],
+    change: change('set_status', 'order', { items: 'count' }),
+    batch: { maxItems: MAX_BATCH_ITEMS, itemLogFields: ['orderId', 'status'] },
+    handler: async (client, input) => updateOrderStatuses(client, input.items, redactorOf(client)),
+  }),
+  defineTool({
+    name: 'woocommerce_create_draft_products',
+    title: 'Create draft products (WooCommerce)',
+    description: `Create many simple products as drafts, as create_draft_product does for one; none is shown in the shop until someone publishes it. ${BATCH_ENDPOINT_NOTE} ${BATCH_NOTE} ${WRITE_NOTE}`,
+    inputShape: { items: batchItems(z.strictObject({ name: text(200).describe('Product name.'), ...productFieldsShape })) },
+    outputShape: batchOutputShape(),
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Created draft products.',
+    upstream: [{ access: 'write', method: 'POST', path: '/products/batch' }],
+    change: change('create', 'product', { items: 'count' }),
+    // A new product has no id before WooCommerce answers, and its name and SKU are the shop's text.
+    batch: { maxItems: MAX_BATCH_ITEMS, itemLogFields: ['regular_price', 'sale_price', 'manage_stock', 'stock_quantity', 'stock_status'] },
+    handler: async (client, input) => createDraftProducts(client, input.items, redactorOf(client)),
+  }),
+  defineTool({
+    name: 'woocommerce_update_customers',
+    title: 'Update customers (WooCommerce)',
+    description: `Change the name, billing address and phone, or shipping address of many customers, as update_customer does for one. The login e-mail, the billing e-mail, the password and the role cannot be changed here. ${BATCH_ENDPOINT_NOTE} ${BATCH_NOTE} ${WRITE_NOTE}`,
+    inputShape: { items: batchItems(z.strictObject(customerUpdateRow)) },
+    outputShape: batchOutputShape(),
+    annotations: WRITE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Updated customers.',
+    upstream: [{ access: 'write', method: 'POST', path: '/customers/batch' }],
+    change: change('update', 'customer', { items: 'count' }),
+    batch: { maxItems: MAX_BATCH_ITEMS, itemLogFields: ['customerId'] },
+    handler: async (client, input) => updateCustomers(client, input.items, redactorOf(client)),
+  }),
+  defineTool({
+    name: 'woocommerce_delete_products',
+    title: 'Delete products without sales (WooCommerce)',
+    description: `Move many products that have never been sold to the shop's trash, as delete_product does for one: a person can restore them in WordPress until the trash is emptied. Reads the products first: one that is not found, is in the trash or has sold refuses the whole call before anything is deleted. Then one product at a time, each read again and searched for on the shop's orders before its delete; one found on an order is not deleted (failed). WooCommerce's batch endpoint is not used, because it deletes for good. ${BATCH_NOTE} ${WRITE_NOTE}`,
+    inputShape: { items: batchItems(z.strictObject({ productId: recordId('The product id.') })) },
+    outputShape: batchOutputShape(),
+    annotations: DELETE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Moved products to the trash.',
+    upstream: [
+      { access: 'read', method: 'GET', path: '/products' },
+      { access: 'read', method: 'GET', path: '/products/{productId}' },
+      { access: 'read', method: 'GET', path: '/orders' },
+      { access: 'write', method: 'DELETE', path: '/products/{productId}' },
+    ],
+    change: change('delete', 'product', { items: 'count' }),
+    batch: { maxItems: MAX_BATCH_ITEMS, itemLogFields: ['productId'] },
+    handler: async (client, input) => deleteProducts(client, input.items, redactorOf(client)),
+  }),
+  defineTool({
+    name: 'woocommerce_delete_coupons',
+    title: 'Delete unused coupons (WooCommerce)',
+    description: `Move many coupons that have never been used to the shop's trash, as delete_coupon does for one: a person can restore them in WordPress until the trash is emptied. Reads the coupons first: one that is not found, is in the trash or has been used refuses the whole call before anything is deleted. Then one coupon at a time, each read again before its delete. WooCommerce's batch endpoint is not used, because it deletes for good. ${BATCH_NOTE} ${WRITE_NOTE}`,
+    inputShape: { items: batchItems(z.strictObject({ couponId: recordId('The coupon id, from list_coupons.') })) },
+    outputShape: batchOutputShape(),
+    annotations: DELETE_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: true,
+    summary: 'Moved coupons to the trash.',
+    upstream: [
+      { access: 'read', method: 'GET', path: '/coupons' },
+      { access: 'read', method: 'GET', path: '/coupons/{couponId}' },
+      { access: 'write', method: 'DELETE', path: '/coupons/{couponId}' },
+    ],
+    change: change('delete', 'coupon', { items: 'count' }),
+    batch: { maxItems: MAX_BATCH_ITEMS, itemLogFields: ['couponId'] },
+    handler: async (client, input) => deleteCoupons(client, input.items, redactorOf(client)),
   }),
 
   // -------------------------------------------------------------------------
@@ -628,10 +783,11 @@ export function registerTools(server: McpServer, client: RedactingClient): void 
         title: tool.title,
         description: tool.description,
         inputSchema: tool.inputSchema,
+        ...(tool.outputSchema ? { outputSchema: tool.outputSchema } : {}),
         annotations: tool.annotations,
       },
       async (input: Record<string, unknown>) => {
-        let result: { content: Array<{ type: 'text'; text: string }>; isError?: true };
+        let result: { content: Array<{ type: 'text'; text: string }>; isError?: true; structuredContent?: Record<string, unknown> };
         try {
           // In a scope with this server's redactor, like a gateway call: audit records and context are redacted.
           const data = await runInCallScope({ redactor: client.redactor }, () => executeTool(tool, client, input));
@@ -643,7 +799,9 @@ export function registerTools(server: McpServer, client: RedactingClient): void 
           result = { isError: true, content: [{ type: 'text' as const, text: formatUnknownError(error, client.redactor) }] };
         }
         // The same last check as the gateway: a result that still holds a piece of the key or secret is withheld whole.
-        return leaksSecret(result, client.redactor) ? withheldResult() : result;
+        // A withheld batch never reads as if nothing happened: its rows may have been carried out.
+        if (!leaksSecret(result, client.redactor)) return result;
+        return tool.batch ? withheldBatchResult() : withheldResult();
       },
     );
   }
@@ -697,7 +855,9 @@ export async function executeTool(
   context?: CallContext,
 ): Promise<unknown> {
   const { requestId, caller } = normaliseCallContext(context);
-  const target = auditTarget(input);
+  // A batch is audited as one call with its number of rows; the outcome per row goes in the finish record as counts.
+  const rows = tool.batch && Array.isArray(input.items) ? input.items.length : undefined;
+  const target = rows === undefined ? auditTarget(input) : { ...auditTarget(input), items: rows };
   const { redactor } = client;
 
   const policy = checkToolPolicy(tool.name, tool.annotations.readOnlyHint);
@@ -719,13 +879,14 @@ export async function executeTool(
   try {
     const handlerClient = tool.annotations.readOnlyHint ? readOnlyClient(client, tool.name) : client;
     const result = await tool.handler(handlerClient, input as never);
+    const batch = asBatchOutcome(tool, result);
     await writeAuditEvent({
       requestId,
       tool: tool.name,
       caller,
       action: 'finish',
-      target,
-      status: 'ok',
+      target: batch ? { ...target, ok: batch.ok, failed: batch.failed, unknown: batch.unknown } : target,
+      status: batch && batchChangedNothing(batch) ? 'error' : 'ok',
       durationMs: Math.round(performance.now() - startedAt),
     }, { redactor });
     return result;
@@ -785,10 +946,33 @@ export function compactJson(data: unknown): string {
   return JSON.stringify(data ?? null);
 }
 
+/** The answer of a batch tool, as its handler returns it (src/batch.ts). */
+export function asBatchOutcome(tool: ToolDefinition, data: unknown): BatchOutcome | undefined {
+  if (!tool.batch || typeof data !== 'object' || data === null) return undefined;
+  const outcome = data as Partial<BatchOutcome>;
+  return Array.isArray(outcome.items) && typeof outcome.total === 'number' ? (outcome as BatchOutcome) : undefined;
+}
+
+/** In front of an answer that did not fit the tool's fixed form: the call went through, the data is below as text. */
+export const OUTPUT_NOT_IN_FORM_NOTE =
+  "The call succeeded, but the answer did not match the tool's declared output form, so it is given as text only below. Do not repeat the call.";
+
+/**
+ * The MCP result of a successful call. A batch says first what happened to its rows, and is an error only when every
+ * row certainly failed. A tool with a fixed form also returns its data as structuredContent, after checking it against
+ * the form; an answer that does not fit goes on as text only, behind a note that the call succeeded.
+ */
 function mcpToolResult(tool: ToolDefinition, data: unknown) {
   const content: Array<{ type: 'text'; text: string }> = [{ type: 'text', text: compactJson(data) }];
+  const batch = asBatchOutcome(tool, data);
+  if (batch) content.unshift({ type: 'text', text: batchSummary(batch) });
   if (tool.returnsUpstreamContent) {
     content.push({ type: 'text', text: UNTRUSTED_RESULT_NOTE });
   }
-  return { content };
+  if (batch && batchChangedNothing(batch)) return { isError: true as const, content };
+  if (!tool.outputSchema) return { content };
+  if (!tool.outputSchema.safeParse(data).success) {
+    return { isError: true as const, content: [{ type: 'text' as const, text: OUTPUT_NOT_IN_FORM_NOTE }, ...content] };
+  }
+  return { content, structuredContent: data as Record<string, unknown> };
 }

@@ -5,7 +5,7 @@ on:
     branches: [main]
     tags: ['v*']
   workflow_dispatch:
-  # Weekly rebuild of main without the layer cache, so fixes in the node:26-alpine
+  # Weekly rebuild of main without the layer cache, so fixes in the node:24-alpine
   # base image land even when the code has not changed.
   schedule:
     - cron: "0 3 * * 1"   # Monday 03:00 UTC
@@ -19,20 +19,28 @@ concurrency:
   cancel-in-progress: false
 
 jobs:
+  # The jobs choose their runner as in ci.yml, also on the weekly scheduled run
+  # (its event carries the repository). The template repository publishes
+  # nothing, so it skips the weekly run.
   test:
+    if: github.event_name != 'schedule' || github.repository != 'borgels/mcp-server-template'
     uses: ./.github/workflows/ci.yml
 
   # Nothing is published from the template repository, or while the
   # placeholder server is still present (see .github/scripts/placeholder-ready.sh).
   guard:
     if: github.repository != 'borgels/mcp-server-template'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && (vars.CI_RUNNER || 'borgels-arc') || 'ubuntu-latest' }}
     outputs:
       ready: ${{ steps.check.outputs.ready }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # placeholder-ready.sh runs node, which is not on PATH on our own runners.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
       - id: check
         run: |
           result="$(sh .github/scripts/placeholder-ready.sh)"
@@ -46,7 +54,7 @@ jobs:
     if: >-
       needs.guard.outputs.ready == 'true' &&
       (github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/tags/v'))
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && (vars.CI_RUNNER || 'borgels-arc') || 'ubuntu-latest' }}
     permissions:
       contents: read
       packages: write
