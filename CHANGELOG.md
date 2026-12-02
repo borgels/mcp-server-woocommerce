@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.6.0
+
+- Changes in batch (`src/batch.ts` from the server template): six tools take
+  `items`, 1 to 200 rows per call, check every row before anything is sent,
+  and answer one outcome per row (`ok`, `failed` or `unknown`):
+  - `woocommerce_update_products`, `woocommerce_create_draft_products` and
+    `woocommerce_update_customers` through `POST /products/batch` and
+    `POST /customers/batch`, 100 objects per request; only the status of a
+    refused entry is kept.
+  - `woocommerce_update_order_statuses` reads the orders first and refuses
+    the call for one that `update_order_status` would refuse, then
+    `POST /orders/batch`.
+  - `woocommerce_delete_products` and `woocommerce_delete_coupons` (destructive)
+    read the records first, then trash each through the single delete; the
+    batch endpoint's `delete` is never sent.
+- The client's fixed writes gain `POST /products/batch`, `/orders/batch` and
+  `/customers/batch`.
+- Gateway: catalog entries have `batch` and `outputSchema`; a batch result's
+  text starts with what happened to its rows, and is an error only when every
+  row certainly failed. `MAX_BATCH_ITEMS` and the batch outcome types are
+  exported.
+- Workflows and shared tests synchronised from the server
+  template; `cross-spawn` updated in the lockfile.
+
 ## 0.5.0
 
 - Two delete tools, annotated destructive (`riskLevel: 'destructive'`), each

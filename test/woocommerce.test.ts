@@ -363,7 +363,7 @@ describe('writes', () => {
     expect(calls).toHaveLength(1);
   });
 
-  it('declares only writes the client allows, the two deletes only on the delete tools, and no batch or setting', () => {
+  it('declares only writes the client allows, the two deletes only on the delete tools, batches only of products, orders and customers, and no setting', () => {
     for (const entry of wooCommerceToolCatalog) {
       for (const operation of entry.upstream.filter(op => op.access === 'write')) {
         if (operation.method === 'DELETE') {
@@ -371,7 +371,9 @@ describe('writes', () => {
           expect(operation.path).toMatch(/^\/(products\/\{productId\}|coupons\/\{couponId\})$/);
         } else {
           expect(['POST', 'PUT']).toContain(operation.method);
-          expect(operation.path).toMatch(/^\/(orders\/\{orderId\}(\/notes|\/refunds)?|products(\/\{productId\})?|customers\/\{customerId\})$/);
+          expect(operation.path).toMatch(
+            /^\/(orders\/\{orderId\}(\/notes|\/refunds)?|products(\/\{productId\})?|customers\/\{customerId\}|(products|orders|customers)\/batch)$/,
+          );
         }
       }
     }
@@ -384,7 +386,7 @@ describe('deletes', () => {
 
   it('are marked destructive, off by default, and change nothing but the record asked for', () => {
     const deletes = wooCommerceToolCatalog.filter(entry => entry.riskLevel === 'destructive');
-    expect(deletes.map(entry => entry.name)).toEqual(['delete_product', 'delete_coupon']);
+    expect(deletes.map(entry => entry.name)).toEqual(['delete_products', 'delete_coupons', 'delete_product', 'delete_coupon']);
     for (const entry of deletes) {
       expect(entry.enabledByDefault).toBe(false);
       expect(entry.requiresConfirmation).toBe(false);

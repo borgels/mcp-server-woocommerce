@@ -202,6 +202,12 @@ const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   update_customer: { customerId: 21, billing: { phone: '12345678' } },
   delete_product: { productId: 31 },
   delete_coupon: { couponId: 5 },
+  update_products: { items: [{ productId: 31, regular_price: '120.00' }] },
+  update_order_statuses: { items: [{ orderId: 12, status: 'completed' }] },
+  create_draft_products: { items: [{ name: 'New product', regular_price: '100.00' }] },
+  update_customers: { items: [{ customerId: 21, first_name: 'Ny' }] },
+  delete_products: { items: [{ productId: 31 }] },
+  delete_coupons: { items: [{ couponId: 5 }] },
 };
 
 /** Answers that let every tool run to its end: a processing order of 100 DKK, a sales report, the record asked for. */
@@ -209,6 +215,22 @@ async function catalogFetch(input: string | URL | Request, init?: RequestInit): 
   const path = new URL(String(input)).pathname;
   const method = init?.method ?? 'GET';
   if (path.endsWith('/reports/sales')) return Response.json([{ total_sales: '100.00', net_sales: '80.00' }]);
+  // The batch endpoints: each update echoed back as the record, each create as a new draft.
+  if (method === 'POST' && path.endsWith('/batch')) {
+    const { create = [], update = [] } = JSON.parse(String(init?.body)) as { create?: object[]; update?: object[] };
+    return Response.json({
+      create: create.map((entry, n) => ({ ...entry, id: 100 + n })),
+      update: update.map(entry => ({ ...entry, currency: 'DKK', total: '100.00' })),
+    });
+  }
+  // A list read by id (include): those records, as the batch tools check them before a change.
+  const include = new URL(String(input)).searchParams.get('include');
+  if (method === 'GET' && include) {
+    const ids = include.split(',').map(Number);
+    if (path.endsWith('/orders')) return Response.json(ids.map(id => ({ id, status: 'processing' })));
+    if (path.endsWith('/products')) return Response.json(ids.map(id => ({ id, status: 'draft', total_sales: 0 })));
+    if (path.endsWith('/coupons')) return Response.json(ids.map(id => ({ id, code: 'sommer', usage_count: 0 })));
+  }
   if (method === 'DELETE' && /\/products\/\d+$/.test(path)) return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]), status: 'trash' });
   if (method === 'DELETE') return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]) });
   if (/\/coupons\/\d+$/.test(path)) return Response.json({ id: Number(/(\d+)$/.exec(path)?.[1]), code: 'sommer', usage_count: 0 });
@@ -299,7 +321,10 @@ describe('tool catalog', () => {
 
       const declared = entry.upstream.map(op => ({
         method: op.method,
-        path: op.path.replace(/\{(\w+)\}/g, (_, name: string) => encodeURIComponent(String(input![name] ?? ''))),
+        // A batch tool's ids are in its rows: the sample has one row.
+        path: op.path.replace(/\{(\w+)\}/g, (_, name: string) =>
+          encodeURIComponent(String(input![name] ?? (input!.items as Array<Record<string, unknown>> | undefined)?.[0]?.[name] ?? '')),
+        ),
       }));
       const made = (fetchImpl.mock.calls as unknown as Array<[string, RequestInit]>).map(([url, init]) => ({
         method: init.method,

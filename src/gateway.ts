@@ -10,9 +10,11 @@ import {
 } from './woocommerce/policy.js';
 import { ConfigError } from './config-env.js';
 import { failureMetadata, formatUnknownError, redactDeep, SecretRedactor, vendorRequestId, type FailureMetadata } from './errors.js';
-import { fixedOutputs, withheldResult } from './fallbacks.js';
+import { fixedOutputs, withheldBatchResult, withheldResult } from './fallbacks.js';
+import { batchChangedNothing, batchSummary, MAX_BATCH_ITEMS } from './batch.js';
 import { admitsKey, keyRefusedText, leaksSecret, sealedError } from './key-admission.js';
 import {
+  asBatchOutcome,
   auditRejectedCall,
   WOOCOMMERCE_TOOLS,
   executeTool,
@@ -75,6 +77,25 @@ export type {
   WooCommerceLogFieldType,
 } from './tools/woocommerce.js';
 
+export { MAX_BATCH_ITEMS } from './batch.js';
+export type { BatchItemOutcome as GatewayBatchItemOutcome, BatchOutcome as GatewayBatchOutcome, BatchStatus as GatewayBatchStatus } from './batch.js';
+
+/**
+ * A batch tool (src/batch.ts): it changes many independent rows in one call. The rows are in the input field
+ * `itemsField` (always `items`), 1 to `maxItems` of them (never more than MAX_BATCH_ITEMS, 200). Every row is checked
+ * before anything is sent, and a successful answer's `structuredContent` is a GatewayBatchOutcome: counts, and one
+ * outcome per row (`ok`, `failed` with a reason, or `unknown`: may have been carried out), tied to its row by `index`.
+ *
+ * For the host's log: `itemLogFields` names the fields of a row that are safe to log (ids, quantities, amounts; never
+ * free text), so the host can write one line per row before it calls the tool, and one outcome per row after it. The
+ * call is one call for the host's permission check: the role that may use the tool may use it for every row.
+ */
+export interface GatewayBatch {
+  readonly itemsField: 'items';
+  readonly maxItems: number;
+  readonly itemLogFields: readonly string[];
+}
+
 export type GatewayRiskLevel = 'read' | 'write' | 'destructive';
 export type GatewayJsonValue = string | number | boolean | null | GatewayJsonValue[] | { [key: string]: GatewayJsonValue };
 export type GatewayJsonObject = { [key: string]: GatewayJsonValue };
@@ -86,6 +107,13 @@ export interface GatewayToolDefinition {
   riskLevel: GatewayRiskLevel;
   enabledByDefault: boolean;
   inputSchema: GatewayJsonObject;
+  /**
+   * The fixed form of the tool's answer (MCP outputSchema), as JSON Schema with an object root, when the tool has one.
+   * A successful call then returns its data as `structuredContent` in this form.
+   */
+  outputSchema?: GatewayJsonObject;
+  /** Present on a batch tool only (see GatewayBatch). */
+  batch?: GatewayBatch;
 }
 
 /**
@@ -125,6 +153,10 @@ export interface GatewayToolCatalogEntry {
   readonly riskLevel: GatewayRiskLevel;
   readonly enabledByDefault: boolean;
   readonly inputSchema: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** The fixed form of the tool's answer, when it has one (see GatewayToolDefinition.outputSchema). */
+  readonly outputSchema?: { readonly [key: string]: GatewayReadonlyJsonValue };
+  /** Present on a batch tool only (see GatewayBatch). */
+  readonly batch?: GatewayBatch;
   readonly upstream: readonly GatewayUpstreamOperation[];
   /**
    * True when the tool can read more than its name says (anything in the
@@ -176,9 +208,9 @@ export interface WooCommerceGatewayOptions
  * strict mode unless format plugins are installed, and zod already checks
  * these values when the call runs.
  */
-function toGatewayJsonSchema(tool: ToolDefinition): GatewayJsonObject {
-  const { $schema: _ignored, ...schema } = z.toJSONSchema(tool.inputSchema, {
-    io: 'input',
+function toGatewayJsonSchema(schemaOf: z.ZodObject, io: 'input' | 'output' = 'input'): GatewayJsonObject {
+  const { $schema: _ignored, ...schema } = z.toJSONSchema(schemaOf, {
+    io,
     override: ctx => {
       delete (ctx.jsonSchema as Record<string, unknown>).format;
     },
@@ -197,8 +229,23 @@ function toGatewayDefinition(tool: ToolDefinition): GatewayToolDefinition {
     description: tool.description,
     riskLevel: tool.annotations.readOnlyHint ? 'read' : tool.annotations.destructiveHint ? 'destructive' : 'write',
     enabledByDefault: tool.annotations.readOnlyHint,
-    inputSchema: toGatewayJsonSchema(tool),
+    inputSchema: toGatewayJsonSchema(tool.inputSchema),
+    ...(tool.outputSchema ? { outputSchema: toGatewayJsonSchema(tool.outputSchema, 'output') } : {}),
+    ...(tool.batch ? { batch: gatewayBatch(tool) } : {}),
   };
+}
+
+function gatewayBatch(tool: ToolDefinition): GatewayBatch {
+  const batch = tool.batch as NonNullable<ToolDefinition['batch']>;
+  if (!Number.isInteger(batch.maxItems) || batch.maxItems < 1 || batch.maxItems > MAX_BATCH_ITEMS) {
+    throw new Error(`${tool.name}: a batch tool takes 1 to ${MAX_BATCH_ITEMS} rows per call.`);
+  }
+  // The limit the catalog names is the one the input schema enforces.
+  const items = (toGatewayJsonSchema(tool.inputSchema).properties as Record<string, { maxItems?: unknown }> | undefined)?.items;
+  if (items?.maxItems !== batch.maxItems) {
+    throw new Error(`${tool.name}: batch.maxItems must equal the limit of its items (batchItems).`);
+  }
+  return { itemsField: 'items', maxItems: batch.maxItems, itemLogFields: [...batch.itemLogFields] };
 }
 
 function deepFreeze<T>(value: T): T {
@@ -448,7 +495,9 @@ function buildGateway(options: WooCommerceGatewayOptions, secrets: Record<Secret
                 JSON.parse(JSON.stringify(redactDeep(redactDeep(result, redactor), redactor))) as GatewayToolResult,
               ),
             );
-            return leaksSecret(final, redactor) ? withheldResult() : final;
+            // A withheld batch never reads as if nothing happened: its rows may have been carried out.
+            if (!leaksSecret(final, redactor)) return final;
+            return isBatchTool(toolName) ? withheldBatchResult() : withheldResult();
           },
         ),
       );
@@ -477,12 +526,22 @@ function buildGateway(options: WooCommerceGatewayOptions, secrets: Record<Secret
       }
 
       const data = await executeTool(tool, client, parsed.data as Record<string, unknown>, context ?? undefined);
-      const text = tool.returnsUpstreamContent ? `${tool.summary} ${UNTRUSTED_CONTENT_NOTE}` : tool.summary;
+      const batch = asBatchOutcome(tool, data);
+      const summary = batch ? batchSummary(batch) : tool.summary;
+      const text = tool.returnsUpstreamContent ? `${summary} ${UNTRUSTED_CONTENT_NOTE}` : summary;
+      // A batch in which every row certainly failed is an error, with its outcome per row kept for the host's log.
+      if (batch && batchChangedNothing(batch)) return { ...jsonResult(text, data), isError: true };
       return jsonResult(text, data);
     } catch (error) {
       return errorResult(formatUnknownError(error, redactor), failureMetadata(error));
     }
   }
+}
+
+/** True for the name (with or without the prefix) of a batch tool. */
+function isBatchTool(toolName: unknown): boolean {
+  const name = typeof toolName === 'string' ? toolName.trim() : '';
+  return name !== '' && findTool(`${TOOL_PREFIX}${stripPrefix(name)}`)?.batch !== undefined;
 }
 
 /** One gateway instance, as returned by createWooCommerceGateway. */

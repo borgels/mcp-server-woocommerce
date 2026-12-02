@@ -92,6 +92,10 @@ export const ALLOWED_WRITES: ReadonlyArray<{ method: 'POST' | 'PUT' | 'DELETE'; 
   { method: 'PUT', path: /^\/customers\/\d+$/ },
   { method: 'DELETE', path: /^\/products\/\d+$/ },
   { method: 'DELETE', path: /^\/coupons\/\d+$/ },
+  // Changes in batch (src/woocommerce/batches.ts): only create and update arrays are ever sent, never delete.
+  { method: 'POST', path: /^\/products\/batch$/ },
+  { method: 'POST', path: /^\/orders\/batch$/ },
+  { method: 'POST', path: /^\/customers\/batch$/ },
 ];
 
 export const DEFAULT_MAX_RESPONSE_BYTES = 10 * 1024 * 1024;

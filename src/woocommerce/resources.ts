@@ -83,7 +83,7 @@ const feeLine = z.object({ id, name: text(500).optional(), total: amount.optiona
 const couponLine = z.object({ id, code: text(200).optional(), discount: amount.optional() });
 const orderRefund = z.object({ id, reason: text(2000).optional(), total: amount });
 
-const order = z.object({
+export const order = z.object({
   id,
   parent_id: idOrZero.optional(),
   number: text(100).optional(),
@@ -129,7 +129,7 @@ const refund = z.object({
 });
 
 const category = z.object({ id, name: text(500).optional() });
-const product = z.object({
+export const product = z.object({
   id,
   name: text(1000).optional(),
   sku: text(200).optional(),
@@ -150,7 +150,7 @@ const product = z.object({
   variations: z.array(id).max(10_000).optional(),
 });
 
-const customer = z.object({
+export const customer = z.object({
   id,
   email: text(320).optional(),
   first_name: text(200).optional(),
@@ -162,7 +162,7 @@ const customer = z.object({
 });
 
 /** A coupon, after the documentation's property table. used_by (the e-mails and ids of those who used it) is left out. */
-const coupon = z.object({
+export const coupon = z.object({
   id,
   code: text(200).optional(),
   amount: amount.optional(),
@@ -213,7 +213,7 @@ function parse<S extends z.ZodType>(schema: S, body: unknown, expectedId?: numbe
 }
 
 /** A list: a JSON array whose every entry fits the schema. */
-function parseList<S extends z.ZodType>(schema: S, body: unknown): Array<z.infer<S>> {
+export function parseList<S extends z.ZodType>(schema: S, body: unknown): Array<z.infer<S>> {
   return parse(z.array(schema).max(10_000), body);
 }
 
@@ -225,7 +225,7 @@ async function get(client: UpstreamClient, path: string, query?: Record<string, 
   return nestedFailuresAsStatus(await client.get(path, query));
 }
 
-async function page<S extends z.ZodType>(
+export async function page<S extends z.ZodType>(
   client: UpstreamClient,
   path: string,
   schema: S,
@@ -267,7 +267,7 @@ function pick<T extends object>(value: T, fields: readonly (keyof T & string)[])
   return out;
 }
 
-const ADDRESS_FIELDS = ['first_name', 'last_name', 'company', 'address_1', 'address_2', 'city', 'state', 'postcode', 'country'] as const;
+export const ADDRESS_FIELDS = ['first_name', 'last_name', 'company', 'address_1', 'address_2', 'city', 'state', 'postcode', 'country'] as const;
 
 // ---------------------------------------------------------------------------
 // Connection and reports
@@ -499,7 +499,7 @@ const PRODUCT_ROW = [
   'categories',
 ] as const;
 
-function productRow(value: Product): Json {
+export function productRow(value: Product): Json {
   return pick(value, PRODUCT_ROW);
 }
 
@@ -514,7 +514,7 @@ export async function getProduct(client: UpstreamClient, input: { productId: num
   return parse(product, await get(client, idPath('products', input.productId, 'productId')), input.productId);
 }
 
-const PRODUCT_WRITABLE = [
+export const PRODUCT_WRITABLE = [
   'name',
   'sku',
   'regular_price',
@@ -526,7 +526,7 @@ const PRODUCT_WRITABLE = [
   'stock_status',
 ] as const;
 
-function given(input: Json, fields: readonly string[]): Json {
+export function given(input: Json, fields: readonly string[]): Json {
   const out: Json = {};
   for (const field of fields) if (input[field] !== undefined) out[field] = input[field];
   return out;
@@ -568,7 +568,7 @@ function decimal(value: unknown): string | undefined {
  * space. A field that is missing or has another value means the change is
  * not confirmed.
  */
-function confirms(answer: unknown, sent: Json): boolean {
+export function confirms(answer: unknown, sent: Json): boolean {
   if (typeof answer !== 'object' || answer === null || Array.isArray(answer)) return false;
   const record = answer as Json;
   return Object.entries(sent).every(([field, value]) => {
@@ -671,12 +671,22 @@ export async function listCoupons(client: UpstreamClient, input: Json): Promise<
 // (status changes, stock adjustments) in the staff member's name, and nothing in the answer tells them apart.
 
 /**
+ * Wraps the one request of a delete that changes the shop (the DELETE), so a batch can tell an error before it (nothing
+ * was deleted) from one of it or after it. The single tools pass it through unchanged.
+ */
+export type WriteWrap = <T>(sent: Promise<T>) => Promise<T>;
+
+/**
  * Move a product without sales to the trash. Refuses, without deleting, a
  * product that is already in the trash, that has sold (total_sales above 0
  * or not given), or that is on any order (one order with the product is
  * enough). The answer must be the same product, now in the trash.
  */
-export async function deleteProduct(client: UpstreamClient, input: { productId: number }): Promise<Json> {
+export async function deleteProduct(
+  client: UpstreamClient,
+  input: { productId: number },
+  write: WriteWrap = sent => sent,
+): Promise<Json> {
   const path = idPath('products', input.productId, 'productId');
   return serialised(`${client.shopIdentity()}:product:${input.productId}`, async () => {
     const current = parse(product, await get(client, path), input.productId);
@@ -688,7 +698,7 @@ export async function deleteProduct(client: UpstreamClient, input: { productId: 
     if (orders.rows.length > 0 || (orders.paging.total ?? 0) > 0) {
       throw new Error('Refused: the product is on an order, so it has history in the shop. Nothing was deleted.');
     }
-    const deleted = parse(product, nestedFailuresAsStatus(await client.delete(path, { force: false })), input.productId);
+    const deleted = parse(product, nestedFailuresAsStatus(await write(client.delete(path, { force: false }))), input.productId);
     if (deleted.status !== 'trash') throw new UnexpectedAnswerError();
     return { ...pick(deleted, ['id', 'name', 'sku', 'status']), trashed: true };
   });
@@ -699,7 +709,11 @@ export async function deleteProduct(client: UpstreamClient, input: { productId: 
  * deleting, a coupon whose usage count is above 0 or not given. The answer
  * must be the same coupon, and in the trash when it gives a status.
  */
-export async function deleteCoupon(client: UpstreamClient, input: { couponId: number }): Promise<Json> {
+export async function deleteCoupon(
+  client: UpstreamClient,
+  input: { couponId: number },
+  write: WriteWrap = sent => sent,
+): Promise<Json> {
   const path = idPath('coupons', input.couponId, 'couponId');
   return serialised(`${client.shopIdentity()}:coupon:${input.couponId}`, async () => {
     const current = parse(coupon, await get(client, path), input.couponId);
@@ -708,7 +722,7 @@ export async function deleteCoupon(client: UpstreamClient, input: { couponId: nu
     if (current.usage_count > 0) {
       throw new Error('Refused: the coupon has been used, so it has history in the shop. Nothing was deleted.');
     }
-    const deleted = parse(coupon, nestedFailuresAsStatus(await client.delete(path, { force: false })), input.couponId);
+    const deleted = parse(coupon, nestedFailuresAsStatus(await write(client.delete(path, { force: false }))), input.couponId);
     if (deleted.status !== undefined && deleted.status !== 'trash') throw new UnexpectedAnswerError();
     return { ...pick(deleted, ['id', 'code']), trashed: true };
   });

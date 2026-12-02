@@ -42,13 +42,17 @@ permissions:
 jobs:
   guard:
     if: github.repository != 'borgels/mcp-server-template'
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && (vars.CI_RUNNER || 'borgels-arc') || 'ubuntu-latest' }}
     outputs:
       ready: ${{ steps.check.outputs.ready }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # placeholder-ready.sh runs node, which is not on PATH on our own runners.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
       - id: check
         run: |
           result="$(sh .github/scripts/placeholder-ready.sh)"
@@ -66,7 +70,7 @@ jobs:
   # receives the tarball.
   build:
     needs: test
-    runs-on: ubuntu-latest
+    runs-on: ${{ github.event.repository.private && (vars.CI_RUNNER || 'borgels-arc') || 'ubuntu-latest' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -107,6 +111,8 @@ jobs:
 
   publish:
     needs: build
+    # Always GitHub's runner: npm trusted publishing (OIDC) only accepts
+    # GitHub-hosted runners. One short job per tagged release.
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -133,8 +139,19 @@ jobs:
           name: package
           path: ${{ runner.temp }}/package
 
+      # Not sigstore/cosign-installer: it needs envsubst, which our own runners
+      # do not have. Pinned by checksum; bumped by hand.
       - name: Install cosign
-        uses: sigstore/cosign-installer@756fe2d284c7292c4e9b62c8a28f1e5629c59532 # v4.1.3
+        env:
+          COSIGN_VERSION: v3.0.6
+          COSIGN_SHA256: c956e5dfcac53d52bcf058360d579472f0c1d2d9b69f55209e256fe7783f4c74
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/cosign"
+          curl --fail --location --silent --show-error --output "$RUNNER_TEMP/cosign/cosign"             "https://github.com/sigstore/cosign/releases/download/${COSIGN_VERSION}/cosign-linux-amd64"
+          echo "${COSIGN_SHA256}  $RUNNER_TEMP/cosign/cosign" | sha256sum --check --strict
+          chmod +x "$RUNNER_TEMP/cosign/cosign"
+          echo "$RUNNER_TEMP/cosign" >> "$GITHUB_PATH"
 
       - name: Download and verify mcp-publisher
         run: |
