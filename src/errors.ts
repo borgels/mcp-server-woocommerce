@@ -9,15 +9,24 @@
  * recognises every fragment.
  *
  * Redaction is the second line: every instance redacts its key (the exact
- * value, its URL- and JSON-encoded forms, and any fragment of
- * FRAGMENT_LENGTH characters or more) from everything it returns, always on
- * structured values before they are serialised, and before anything is cut
- * short.
+ * value and its URL- and JSON-encoded forms) from everything it returns,
+ * always on structured values before they are serialised, and before
+ * anything is cut short.
+ *
+ * What goes back to the caller (a result, its data, an error text) is matched
+ * against whole secrets only: the system's data is passed on as it came, and
+ * a text that only shares some characters with a secret is ordinary data.
+ * Pieces of FRAGMENT_LENGTH characters are redacted only in what never goes
+ * back to the caller: audit records, log lines and construction errors
+ * (SecretRedactor.forRecords).
  */
 
 /** Configured secrets shorter than this are not redacted by value (too likely to hit normal text). */
 export const MIN_SECRET_LENGTH = 8;
-/** Any piece of a secret this long or longer is redacted, wherever it appears. */
+/**
+ * In audit records, log lines and construction errors (SecretRedactor.forRecords), any piece of a secret this long or
+ * longer is redacted. Never in what goes back to the caller.
+ */
 export const FRAGMENT_LENGTH = 6;
 /** Values nested deeper than this are replaced by redactDeep, never passed on. */
 export const MAX_REDACT_DEPTH = 64;
@@ -55,14 +64,6 @@ const BASE_PATTERNS: readonly RegExp[] = [
 ];
 
 /**
- * Redacts the secrets of one client, and so of one gateway or server
- * instance: the exact values (raw, URL-encoded and JSON-escaped), every
- * fragment of FRAGMENT_LENGTH characters or more of them, and the values of
- * named credential headers. Each instance owns its redactor, so a host that
- * runs several tenants in one process never mixes their keys, and a tenant's
- * key is released with its instance. There is no process-wide registry.
- */
-/**
  * The URL-encoded form of a value. encodeURIComponent throws on a lone
  * surrogate (text that is not valid UTF-16); such a value is encoded as its
  * well-formed copy instead, so registering a secret never throws.
@@ -75,22 +76,66 @@ function uriForm(value: string): string {
   }
 }
 
-export class SecretRedactor {
+/** What redaction and the sink check need of a redactor: a SecretRedactor, or its `forRecords` view. */
+export interface Redactor {
+  redact(value: string): string;
+  matches(text: string): boolean;
+}
+
+/**
+ * Redacts the secrets of one client, and so of one gateway or server
+ * instance: the exact values (raw, URL-encoded and JSON-escaped) and the
+ * values of named credential headers. Each instance owns its redactor, so a
+ * host that runs several tenants in one process never mixes their keys, and
+ * a tenant's key is released with its instance. There is no process-wide
+ * registry.
+ *
+ * `redact` and `matches` look for whole secrets only, and are what every
+ * result and error text passes through. `forRecords` also redacts every piece
+ * of FRAGMENT_LENGTH characters of a secret; it is only for what never goes
+ * back to the caller (audit records, log lines, construction errors).
+ */
+export class SecretRedactor implements Redactor {
   private readonly secrets = new Set<string>();
+  /** The secrets, longest first, so that a secret that contains another is replaced whole. */
+  private ordered: string[] = [];
   private readonly fragments = new Set<string>();
   private readonly patterns: RegExp[] = [...BASE_PATTERNS];
 
-  /** Redact this value and every piece of it. Values shorter than MIN_SECRET_LENGTH are ignored. */
+  /**
+   * For audit records, log lines and construction errors only: whole secrets and every piece of FRAGMENT_LENGTH
+   * characters of one. Never for anything that goes back to the caller.
+   */
+  readonly forRecords: Redactor = {
+    redact: value => applyPatterns(this.redactFragments(this.redactWhole(value)), this.patterns),
+    matches: text => this.matches(text) || this.matchesFragment(text),
+  };
+
+  /** Redact this value. Values shorter than MIN_SECRET_LENGTH are ignored. */
   addSecret(value: string | undefined): this {
+    return this.add(value, true);
+  }
+
+  /**
+   * Redact a value derived from a secret and something that is not secret (base64 of `id:secret`, say). Its
+   * beginning is known to others, so it is only ever matched whole: no piece of it is redacted, in records either.
+   */
+  addDerived(value: string | undefined): this {
+    return this.add(value, false);
+  }
+
+  private add(value: string | undefined, pieces: boolean): this {
     if (!value || value.length < MIN_SECRET_LENGTH) {
       return this;
     }
     for (const form of new Set([value, uriForm(value), JSON.stringify(value).slice(1, -1)])) {
       this.secrets.add(form);
+      if (!pieces) continue;
       for (let i = 0; i + FRAGMENT_LENGTH <= form.length; i += 1) {
         this.fragments.add(form.slice(i, i + FRAGMENT_LENGTH));
       }
     }
+    this.ordered = [...this.secrets].sort((a, b) => b.length - a.length);
     return this;
   }
 
@@ -108,24 +153,33 @@ export class SecretRedactor {
     return this.secrets.has(value);
   }
 
-  /** Whether the text contains one of the secrets in any form, or any FRAGMENT_LENGTH-character piece of one. */
+  /** Whether the text contains one of the secrets whole, in any of its forms. */
   matches(text: string): boolean {
-    for (const secret of this.secrets) {
+    for (const secret of this.ordered) {
       if (text.includes(secret)) return true;
     }
+    return false;
+  }
+
+  /** Every whole secret, in any of its forms, and every credential header value becomes ‹redacted›. */
+  redact(value: string): string {
+    return applyPatterns(this.redactWhole(value), this.patterns);
+  }
+
+  private redactWhole(value: string): string {
+    let result = value;
+    for (const secret of this.ordered) {
+      result = result.split(secret).join('‹redacted›');
+    }
+    return result;
+  }
+
+  private matchesFragment(text: string): boolean {
     if (this.fragments.size === 0) return false;
     for (let i = 0; i + FRAGMENT_LENGTH <= text.length; i += 1) {
       if (this.fragments.has(text.slice(i, i + FRAGMENT_LENGTH))) return true;
     }
     return false;
-  }
-
-  redact(value: string): string {
-    let result = value;
-    for (const secret of this.secrets) {
-      result = result.split(secret).join('‹redacted›');
-    }
-    return applyPatterns(this.redactFragments(result), this.patterns);
   }
 
   /** Every run of text covered by a FRAGMENT_LENGTH-character piece of a secret becomes one ‹redacted›. */
@@ -279,7 +333,7 @@ export function httpErrorMessage(status: number, retryAfter?: string): string {
     .join(' | ');
 }
 
-export function formatUnknownError(error: unknown, redactor?: SecretRedactor): string {
+export function formatUnknownError(error: unknown, redactor?: Redactor): string {
   if (error instanceof Error) {
     return redactSecrets(error.message, redactor);
   }
@@ -290,7 +344,7 @@ export function formatUnknownError(error: unknown, redactor?: SecretRedactor): s
  * Redact with an instance's redactor. Without one, only the credential-shaped
  * patterns are applied: no secret values are known outside an instance.
  */
-export function redactSecrets(value: string, redactor?: SecretRedactor): string {
+export function redactSecrets(value: string, redactor?: Redactor): string {
   return redactor ? redactor.redact(value) : applyPatterns(value, BASE_PATTERNS);
 }
 
@@ -313,7 +367,7 @@ export function describeUrl(url: string | URL): string {
  * Anything nested deeper than MAX_REDACT_DEPTH is replaced, never passed on,
  * so a deep value cannot exhaust the stack when the copy is serialised.
  */
-export function redactDeep(value: unknown, redactor?: SecretRedactor, depth = 0): unknown {
+export function redactDeep(value: unknown, redactor?: Redactor, depth = 0): unknown {
   if (depth > MAX_REDACT_DEPTH) {
     return '[nested too deep]';
   }

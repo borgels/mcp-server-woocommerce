@@ -324,7 +324,8 @@ export function resolveWooCommerceChange(
     const value = logFieldValue(field.type, data[field.name], options.pseudonymKey);
     if (value === undefined) continue;
     // A secret put in a field by mistake never reaches the host's log: with an instance's redactor, a value that
-    // holds a piece of its key or secret is left out.
+    // holds its key or secret whole (as it is, URL-encoded or JSON-escaped) is left out. A value that only shares
+    // some characters with one is ordinary data and is kept.
     if (options.redactor && leaksSecret(String(value), options.redactor)) continue;
     values[field.name] = value;
   }
@@ -377,6 +378,9 @@ export function createWooCommerceGateway(options: WooCommerceGatewayOptions) {
     ...pseudonymForms,
   ];
   let guard: SecretRedactor | undefined = new SecretRedactor();
+  // Our own fixed texts, the tool list and a construction error are checked by piece (forRecords): none of them holds
+  // text from a caller or from the system.
+  const checks = guard.forRecords;
   try {
     // Every secret is known to the guard before any validation that can throw, and inside the try: whatever
     // happens while registering it leaves as the sealed error below.
@@ -395,14 +399,15 @@ export function createWooCommerceGateway(options: WooCommerceGatewayOptions) {
       string
     >;
     for (const name of SECRET_OPTIONS) guard.addSecret(admitted[name]);
-    guard.addSecret(Buffer.from(`${admitted.consumerKey}:${admitted.consumerSecret}`, 'utf8').toString('base64'));
+    // The Basic credentials begin with the base64 of the consumer key's known prefix, so they are matched whole only.
+    guard.addDerived(Buffer.from(`${admitted.consumerKey}:${admitted.consumerSecret}`, 'utf8').toString('base64'));
     // The fixed outputs of the sink check (src/fallbacks.ts) must hold no piece of a key.
-    if (leaksSecret(fixedOutputs(), guard)) {
+    if (leaksSecret(fixedOutputs(), checks)) {
       throw new ConfigError(keyRefusedText(''));
     }
     const gateway = buildGateway(options, admitted);
     // The tool list leaves the gateway as it is: a key that shares a piece with it is refused.
-    if (leaksSecret(gateway.tools, guard)) {
+    if (leaksSecret(gateway.tools, checks)) {
       throw new ConfigError(keyRefusedText(''));
     }
     return gateway;
@@ -412,13 +417,13 @@ export function createWooCommerceGateway(options: WooCommerceGatewayOptions) {
     if (guard) {
       // Redacted, then checked whole as the very last step: a message that still holds a piece of a key becomes
       // the fixed refusal.
-      message = guard.redact(raw);
-      if (leaksSecret(message, guard)) message = keyRefusedText('');
+      message = checks.redact(raw);
+      if (leaksSecret(message, checks)) message = keyRefusedText('');
     }
     // A fresh error in final form (src/key-admission.ts, sealedError): no cause, a stack without frames, and name,
     // message and stack masked against every key given. Then the sink check on the finished object.
     const final = sealedError(error instanceof ConfigError ? new ConfigError(message) : new Error(message), ...secrets);
-    if (guard && leaksSecret(final, guard)) {
+    if (guard && leaksSecret(final, checks)) {
       throw sealedError(new ConfigError(keyRefusedText('')), ...secrets);
     }
     throw final;
@@ -472,8 +477,8 @@ function buildGateway(options: WooCommerceGatewayOptions, secrets: Record<Secret
 
   return {
     /**
-     * resolveWooCommerceChange bound to this instance: a value that holds a piece of
-     * this instance's key or secret is left out of the values.
+     * resolveWooCommerceChange bound to this instance: a value that holds this
+     * instance's key or secret whole is left out of the values.
      */
     resolveChange(toolName: string, input: GatewayJsonObject = {}, resolveOptions: { pseudonymKey?: string | Uint8Array } = {}) {
       return resolveWooCommerceChange(toolName, input, { ...resolveOptions, redactor });
@@ -484,10 +489,13 @@ function buildGateway(options: WooCommerceGatewayOptions, secrets: Record<Secret
       // The whole result, text and data (keys included, numbers by their string form), with this instance's secrets
       // redacted: upstream data can echo the key, and so can an error. Redacted first, as data and depth-limited, and
       // only then copied as JSON, so no key is serialised and no deep value can exhaust the stack.
+      // Only a whole secret (as it is, URL-encoded or JSON-escaped) is matched here, never a piece of one: the
+      // system's data is passed on as it came, and a text that only shares some characters with the key is ordinary
+      // data. Pieces are redacted in audit records only (SecretRedactor.forRecords).
       return underPolicy(() =>
         runCall(toolName, input, context).then(
           // A second pass covers what the first one inserted (the depth placeholder). Then the sink check, as the very
-          // last step: a result that holds a piece of the key anywhere, outer fields included, is withheld whole.
+          // last step: a result that still holds the whole key anywhere, outer fields included, is withheld whole.
           result => {
             // The data also goes into the text, built from this final, redacted copy, so the sink check covers it.
             const final = withDataInText(

@@ -1,8 +1,9 @@
 /**
  * The fixed outputs of the sink check (src/key-admission.ts): what leaves a
- * gateway instead of an output that holds a piece of the key. A small closed
- * set; a key that shares a piece with any of them is refused when the
- * gateway is created, so a fallback never holds a piece of the key.
+ * gateway instead of a result that holds the key, or a record that holds a
+ * piece of it. A small closed set; a key that shares a piece with any of
+ * them is refused when the gateway is created, so a fallback never holds a
+ * piece of the key.
  */
 
 /** The text of a result that was withheld. */
@@ -12,12 +13,12 @@ export const RESULT_WITHHELD = 'Withheld: the answer held text that matches the 
 export const BATCH_RESULT_WITHHELD =
   'Withheld: the answer held text that matches the key of this instance. This was a batch: its rows may have been carried out, so check them in the system before repeating any of them.';
 
-/** The result a host gets instead of a batch's result that held a piece of the key. Never says that nothing changed. */
+/** The result a host gets instead of a batch's result that held the key. Never says that nothing changed. */
 export function withheldBatchResult(): { isError: true; content: Array<{ type: 'text'; text: string }> } {
   return { isError: true, content: [{ type: 'text', text: BATCH_RESULT_WITHHELD }] };
 }
 
-/** The result a host gets instead of one that held a piece of the key. */
+/** The result a host gets instead of one that held the key. */
 export function withheldResult(): { isError: true; content: Array<{ type: 'text'; text: string }> } {
   return { isError: true, content: [{ type: 'text', text: RESULT_WITHHELD }] };
 }
