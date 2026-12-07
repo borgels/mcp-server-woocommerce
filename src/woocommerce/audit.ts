@@ -91,7 +91,8 @@ export async function writeAuditEvent(
   }
   // One redactor for the record and for every failure message: the caller's, else the call scope's. A record and a
   // log line never go back to the caller, so here every piece of a secret is redacted too (forRecords).
-  const redactor = (options.redactor ?? currentRedactor())?.forRecords;
+  const own = options.redactor ?? currentRedactor();
+  const redactor = own?.forRecords;
   // The sink check (src/key-admission.ts), on each record and line in its final form.
   const leaks = (value: unknown) => redactor !== undefined && leaksSecret(value, redactor);
   const stderrLine = (line: string) => process.stderr.write(`${leaks(line) ? STDERR_WITHHELD : line}\n`);
@@ -127,7 +128,8 @@ export async function writeAuditEvent(
       const tool = formatUnknownError(event.tool, redactor);
       // The whole line, prefix included, through the redactor and then the sink check.
       stderrLine(redactSecrets(`[woocommerce-mcp] audit log write failed, refusing ${tool}: ${formatUnknownError(error, redactor)}`, redactor));
-      throw new Error(`Audit log is not writable on this instance; ${tool} was not run.`);
+      // The error goes back to the caller, so the tool's name in it has whole secrets removed only, as in a result.
+      throw new Error(`Audit log is not writable on this instance; ${formatUnknownError(event.tool, own)} was not run.`);
     }
     stderrLine(redactSecrets(`[woocommerce-mcp] audit log write failed: ${formatUnknownError(error, redactor)}`, redactor));
   }

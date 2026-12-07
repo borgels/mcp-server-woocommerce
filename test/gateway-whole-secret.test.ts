@@ -2,7 +2,7 @@
 // passed on as it came: a text that only shares some characters with a key is ordinary data, so nothing in it is
 // replaced and nothing is withheld, and the answer is the same whatever the keys of the instance. Each whole secret,
 // in each of its forms, is still removed, and audit records still have every piece of one redacted.
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { FRAGMENT_LENGTH, redactDeep, SecretRedactor } from '../src/errors.js';
 import { createWooCommerceGateway } from '../src/gateway.js';
 import { writeAuditEvent } from '../src/woocommerce/audit.js';
@@ -190,6 +190,32 @@ describe('an audit record written with an instance redactor', () => {
     const written = JSON.stringify(records);
     expect(written).toContain(MARKER);
     for (const secret of [CONSUMER_KEY, CONSUMER_SECRET]) expect(pieces(secret).filter(part => written.includes(part))).toEqual([]);
+  });
+
+  it('gives the tool back in the error of a refused write with the whole secret removed only', async () => {
+    const secret = OWN.consumerSecret;
+    const piece = secret.slice(4, 12);
+    const redactor = new SecretRedactor().addSecret(secret);
+    const policy = resolveInstancePolicy(
+      {
+        audit: () => {
+          throw new Error('sink is down');
+        },
+      },
+      [],
+    );
+    const stderr = vi.spyOn(process.stderr, 'write').mockImplementation(() => true);
+    let message = '';
+    try {
+      await runInCallScope({ policy, redactor }, () =>
+        writeAuditEvent({ requestId: 'r1', tool: `get_${piece}_${secret}`, action: 'start' }, { required: true }),
+      );
+    } catch (error) {
+      message = (error as Error).message;
+    } finally {
+      stderr.mockRestore();
+    }
+    expect(message).toBe(`Audit log is not writable on this instance; get_${piece}_${MARKER} was not run.`);
   });
 });
 
