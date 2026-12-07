@@ -10,13 +10,13 @@ import { resolveInstancePolicy, runInCallScope } from '../src/woocommerce/policy
 import { BASE, SHOP } from './helpers.js';
 
 /** Made-up keys in WooCommerce's form: the consumer key begins with ck_, the consumer secret with cs_. */
-const CONSUMER_KEY = 'ck_q7pz2vkm9wbr4tnx8ylc3hdj6fgs1que5ozt';
-const CONSUMER_SECRET = 'cs_hd3lc8yrn4tbwm9kv2xp7qzue1sgf6jr0bva';
-const PSEUDONYM_KEY = 'Pk9vR2mX7qL4tW8nZ3cB6hJ1sD5fG0yKe-Ua';
+const CONSUMER_KEY = 'ck_q7pz2vkm9wbr4tnx8ylc3hdj6fgs1que5ozt'; // gitleaks:allow
+const CONSUMER_SECRET = 'cs_hd3lc8yrn4tbwm9kv2xp7qzue1sgf6jr0bva'; // gitleaks:allow
+const PSEUDONYM_KEY = 'Pk9vR2mX7qL4tW8nZ3cB6hJ1sD5fG0yKe-Ua'; // gitleaks:allow
 const OTHER = {
-  consumerKey: 'ck_m4wb9kv2xp7qzu1sgf6jhd3lc8yrn4tz0eap',
-  consumerSecret: 'cs_x2vk9mwb4tnr8ylc3hdj6fgs1qeuz7pq5ram',
-  pseudonymKey: 'Lw3nX8vB2qR7mK4tZ9cH1jD6sF0gYp5e-Ua',
+  consumerKey: 'ck_m4wb9kv2xp7qzu1sgf6jhd3lc8yrn4tz0eap', // gitleaks:allow
+  consumerSecret: 'cs_x2vk9mwb4tnr8ylc3hdj6fgs1qeuz7pq5ram', // gitleaks:allow
+  pseudonymKey: 'Lw3nX8vB2qR7mK4tZ9cH1jD6sF0gYp5e-Ua', // gitleaks:allow
 };
 const BASIC = Buffer.from(`${CONSUMER_KEY}:${CONSUMER_SECRET}`, 'utf8').toString('base64');
 const MARKER = '‹redacted›';
