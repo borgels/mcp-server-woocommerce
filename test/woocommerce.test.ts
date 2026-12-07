@@ -846,7 +846,11 @@ describe('after review 3: the pseudonym key anywhere', () => {
     results.push(await gw.callTool('get_customer', { customerId: 21, [key]: 1 }));
     results.push(await gw.callTool('list_customers', { search: key }));
     expect(results[0]?.isError).toBeUndefined();
-    expect(leaked([key], [results, records])).toEqual([]);
+    // The whole key is gone from every result; a piece of it the shop sent as data is passed on as it came. An error
+    // quotes nothing from the shop, and a record has every piece redacted.
+    expect(JSON.stringify(results)).not.toContain(key);
+    expect(results[0]?.structuredContent).toMatchObject({ first_name: '‹redacted›', last_name: key.slice(3, 20) });
+    expect(leaked([key], [results.filter(result => result.isError), records])).toEqual([]);
   });
 });
 

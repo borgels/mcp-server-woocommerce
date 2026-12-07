@@ -181,7 +181,7 @@ const result = await gateway.callTool('list_orders', { status: 'processing' }, {
 - **Result format.** A successful `callTool` result has `structuredContent` and one text block: a short summary, a blank line, and the same data as compact JSON. An error result has only its text, and, when the upstream API answered with an HTTP error, `failure: { httpStatus, requestId? }`: the status, and the vendor's request id from a response header (`REQUEST_ID_HEADERS` in `src/errors.ts`) only when it is a hex id of 8 to 64 characters (one run of hex digits, or groups of four or more joined by single hyphens, as in a UUID) and does not hold the shape of a personal number. A host can count failures from it without reading their text. Never the response body, the vendor's error code or message.
 - **Tool catalog.** `wooCommerceToolCatalog` is a frozen list of every tool: `name` (without the `woocommerce_` prefix), `title`, `description`, `riskLevel` (`read`, `write`, or `destructive` for the two delete tools), `enabledByDefault`, `inputSchema` (JSON Schema), `broad` (false for every tool), `upstream` (the API requests the tool may make), `requiresConfirmation` (true for `refund_payment` only: it moves money, and a host should have a person confirm it outside the chat) and, for write tools, `change`: the action (`set_status`, `add_note`, `record_refund`, `refund_payment`, `create`, `update`, `delete`), the record kind, `movesMoney` (true for `refund_payment` only) and `logFields`.
 - **Batch tools.** The six batch tools take `items`, 1 to 200 rows per call. Every row is checked before anything is sent (one bad row, or two rows for the same record, and nothing is sent; the error names the row as `items[3]`). The answer's `structuredContent` has one outcome per row, by `index`: `ok`, `failed` (WooCommerce certainly did not make it: its entry or the request answered a 4xx other than 408, with only the status kept) or `unknown` (it may have been made: check it before repeating it). Only when every row failed is the call an error. After a 401, 403 or 429 no more requests are sent. The catalog entry has `batch: { itemsField: 'items', maxItems, itemLogFields }` and an `outputSchema`; `itemLogFields` are only ids, prices, stock values and statuses, never a name, SKU, description, address or phone, and `change.logFields` is `items`, the number of rows. No batch tool moves money.
-- **Change resolution.** `resolveWooCommerceChange(tool, input, { pseudonymKey })` (or `gateway.resolveChange`, which also leaves out any value holding a piece of that instance's key or secret) validates the input exactly as the call would, the tool's own checks included, and returns what a write call will change before it is sent, for a host that logs the change first: order, product and customer ids, the refund amount and currency, statuses and flags in clear; a SKU only as a pseudonym (HMAC-SHA-256 with the host's key, else SHA-256); never a name, an address, a note or a reason.
+- **Change resolution.** `resolveWooCommerceChange(tool, input, { pseudonymKey })` (or `gateway.resolveChange`, which also leaves out any value holding that instance's whole key or secret) validates the input exactly as the call would, the tool's own checks included, and returns what a write call will change before it is sent, for a host that logs the change first: order, product and customer ids, the refund amount and currency, statuses and flags in clear; a SKU only as a pseudonym (HMAC-SHA-256 with the host's key, else SHA-256); never a name, an address, a note or a reason.
 
 ## Threat model
 
@@ -214,15 +214,25 @@ redaction and the same last leak check to its results and errors.
 
 **Not guaranteed (residual risk):** a shop or plugin that deliberately echoes
 the key back in data. Results are redacted on a best-effort basis: the exact
-key and secret, their Basic form, their URL- and JSON-encoded forms and any
-piece of 6 characters or more, in strings, object keys and the string form
-of numbers and booleans, are replaced by `"‹redacted›"` before anything is
-serialised. **What leaves a gateway holds no piece of the key.** This is
-checked at the sink: every output (the tool list, every tool result as a
-whole, audit records and stderr lines, construction errors) is checked in its
-final form, and one that holds a piece of 6 characters of the key or secret
-(or of an encoded form) is replaced by a fixed fallback from a small, closed
-set (`src/fallbacks.ts`).
+key and secret, their Basic form and their URL- and JSON-encoded forms, in
+strings, object keys and the string form of numbers and booleans, are
+replaced by `"‹redacted›"` before anything is serialised. Only the whole key
+is matched in a result or an error text: the shop's data is passed on as it
+came, and a text that only shares some characters with the key is ordinary
+data. A key that comes back otherwise transformed (cut short, split into
+pieces, reversed, re-encoded, hashed) is not recognised. Such data reaches
+only the tenant whose key it is, which already holds the key. **What leaves
+a gateway does not hold the key.** This is checked at the sink: every output
+is checked in its final form, and one that fails the check is replaced by a
+fixed fallback from a small, closed set (`src/fallbacks.ts`). A tool result
+as a whole must not hold the whole key or secret in any of its forms; the
+tool list, audit records, stderr lines and construction errors must not hold
+a piece of 6 characters of the key or secret (or of an encoded form). Pieces
+are looked for only there, never in what goes back to the caller
+(`SecretRedactor.forRecords`), and the Basic form (base64 of
+`consumer_key:consumer_secret`, whose beginning is the same for every
+WooCommerce key) is added with `addDerived`, so it is only ever matched
+whole.
 
 **Key admission.** A gateway accepts a key and secret of printable ASCII
 (0x21-0x7E) of at least 16 characters, checked before anything is built from

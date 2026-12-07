@@ -798,7 +798,7 @@ export function registerTools(server: McpServer, client: RedactingClient): void 
           // Central redaction with this instance's secrets: no error text reaches the client unredacted.
           result = { isError: true, content: [{ type: 'text' as const, text: formatUnknownError(error, client.redactor) }] };
         }
-        // The same last check as the gateway: a result that still holds a piece of the key or secret is withheld whole.
+        // The same last check as the gateway: a result that still holds the whole key or secret is withheld whole.
         // A withheld batch never reads as if nothing happened: its rows may have been carried out.
         if (!leaksSecret(result, client.redactor)) return result;
         return tool.batch ? withheldBatchResult() : withheldResult();
