@@ -217,7 +217,8 @@ export class WooCommerceClient implements UpstreamClient {
     this.redactor = new SecretRedactor().addHeader(API_KEY_HEADER).addSecret(consumerKey).addSecret(consumerSecret);
     if (consumerKey && consumerSecret) {
       const basic = Buffer.from(`${consumerKey}:${consumerSecret}`, 'utf8').toString('base64');
-      this.redactor.addSecret(basic);
+      // The Basic credentials begin with the base64 of the consumer key's known prefix, so they are matched whole only.
+      this.redactor.addDerived(basic);
       this.authorization = `Basic ${basic}`;
     } else {
       this.missing = consumerKey ? 'WOOCOMMERCE_CONSUMER_SECRET' : 'WOOCOMMERCE_CONSUMER_KEY';

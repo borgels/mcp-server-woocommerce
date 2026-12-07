@@ -1,8 +1,10 @@
-// One property, proved through every channel at once: no piece of an instance's key (six characters or more)
-// reaches a host result, a thrown error or an audit record. The key has a quote and a backslash, so a form
-// that is serialised before it is redacted would show; the upstream echoes the key whole, in fragments, in
-// keys, in error bodies and codes, in a redirect's Location and in an over-limit body; the environment holds
-// it where a number or a switch was expected.
+// One property, proved through every channel at once: an instance's key never reaches a host result, a thrown
+// error or an audit record. A result is matched against the whole key only (a piece of it in the system's data is
+// passed on as it came, see test/gateway-whole-secret.test.ts); an error quotes nothing from the upstream, so it
+// holds no piece either; an audit record has every piece (six characters or more) redacted. The key has a quote and
+// a backslash, so a form that is serialised before it is redacted would show; the upstream echoes the key whole, in
+// fragments, in keys, in error bodies and codes, in a redirect's Location and in an over-limit body; the
+// environment holds it where a number or a switch was expected.
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { FRAGMENT_LENGTH, MAX_REDACT_DEPTH, redactDeep, SecretRedactor } from '../src/errors.js';
 import { createWooCommerceGateway, type GatewayToolResult } from '../src/gateway.js';
@@ -46,6 +48,12 @@ function leaks(value: unknown): string[] {
   return [...found];
 }
 
+/** Whether the whole key is found anywhere in `value`, raw or serialised. */
+function holdsKey(value: unknown): boolean {
+  const escaped = JSON.stringify(KEY).slice(1, -1);
+  return [...strings(value), JSON.stringify(value) ?? ''].some(text => text.includes(KEY) || text.includes(escaped));
+}
+
 const json = (body: unknown, status = 200, headers: Record<string, string> = {}) =>
   new Response(JSON.stringify(body), { status, headers: { 'content-type': 'application/json', ...headers } });
 
@@ -74,7 +82,7 @@ const upstream: typeof fetch = async (input, init) => {
   }
 };
 
-describe('no piece of the key leaves an instance', () => {
+describe('the key never leaves an instance', () => {
   it('holds for every channel: results, errors and audit records', async () => {
     const records: unknown[] = [];
     const gw = createWooCommerceGateway({
@@ -95,7 +103,15 @@ describe('no piece of the key leaves an instance', () => {
 
     expect(results[0]?.isError).toBeUndefined();
     expect(records.length).toBeGreaterThan(10);
-    expect(leaks(results)).toEqual([]);
+    // The whole key is gone from every result. The piece the upstream echoed in its data is passed on as it came.
+    expect(holdsKey(results)).toBe(false);
+    expect(results[0]?.structuredContent).toMatchObject({
+      first_name: `‹redacted› ${FRAGMENT}`,
+      last_name: FRAGMENT,
+      billing: { city: '‹redacted›', phone: `k ${FRAGMENT}` },
+    });
+    // An error quotes nothing from the upstream, and a record has every piece redacted.
+    expect(leaks(results.filter(result => result.isError))).toEqual([]);
     expect(leaks(records)).toEqual([]);
   });
 
@@ -142,7 +158,7 @@ describe('the data in the text block', () => {
     expect(data).toBe(JSON.stringify(result.structuredContent));
     expect(data).not.toContain('\n');
     expect(data).toContain('‹redacted›');
-    expect(leaks(result)).toEqual([]);
+    expect(holdsKey(result)).toBe(false);
   });
 
   it('gives a client that reads only the text the data', async () => {

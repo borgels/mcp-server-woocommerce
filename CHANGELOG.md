@@ -1,5 +1,20 @@
 # Changelog
 
+## 0.6.1
+
+- Redaction of answers: only whole secrets and their encoded forms (as they
+  are, URL-encoded, JSON-escaped) are removed from what goes back to the
+  caller: results, their data, error texts and the values of
+  `resolveChange`. The shop's data is otherwise passed on as it came, and a
+  result is withheld only when it still holds a whole secret. Pieces of a
+  secret are redacted only in audit records, log lines and construction
+  errors (`SecretRedactor.forRecords`).
+- `SecretRedactor.addDerived`: the Basic form (base64 of
+  `consumer_key:consumer_secret`) is matched whole only, in both the gateway
+  and the client.
+- When one secret contains another, the longer one is replaced first.
+- New `test/gateway-whole-secret.test.ts`.
+
 ## 0.6.0
 
 - Changes in batch (`src/batch.ts` from the server template): six tools take

@@ -2,14 +2,18 @@
  * Which secrets a gateway accepts, and the check every output passes as it
  * leaves (the sink check).
  *
- * The guarantee: nothing that leaves a gateway (a result, an error, the tool
- * list, an audit record or line, a file) contains a piece of
- * KEY_FRAGMENT_LENGTH characters of the key (or, where there is one, of the
- * call's session id). It holds by construction at the sink: every output is
- * checked in its final form, and one that holds a piece is replaced by a
- * fixed fallback. The fallbacks are a small closed set, and a secret that
- * shares a piece with any of them is refused when the gateway is created (or
- * the call starts), so a fallback never holds a piece either.
+ * The guarantee: no result or error that leaves a gateway holds the key
+ * (the whole key, as it is, URL-encoded or JSON-escaped), and nothing else
+ * that leaves it (the tool list, an audit record or line, a construction
+ * error) holds a piece of KEY_FRAGMENT_LENGTH characters of the key (or,
+ * where there is one, of the call's session id). It holds by construction at
+ * the sink: every output is checked in its final form, and one that fails
+ * the check is replaced by a fixed fallback. A result is checked against the
+ * whole key only (SecretRedactor.matches): the system's data is passed on as
+ * it came. Records are checked by piece (SecretRedactor.forRecords). The
+ * fallbacks are a small closed set, and a secret that shares a piece with
+ * any of them is refused when the gateway is created (or the call starts),
+ * so a fallback never holds a piece either.
  *
  * Admission:
  * - printable ASCII only (0x21-0x7E) and at least MIN_KEY_LENGTH characters;
@@ -117,12 +121,15 @@ export function visibleTexts(value: unknown): string[] {
   return texts;
 }
 
-/** Something that knows an instance's secrets: whether a text holds one of them or a piece of one. */
+/**
+ * Something that knows an instance's secrets: whether a text holds one of them (a SecretRedactor, for results) or
+ * one of them or a piece of one (its `forRecords`, for records and construction errors).
+ */
 export interface LeakMatcher {
   matches(text: string): boolean;
 }
 
-/** The sink check: whether any text a host can see of `value` holds a secret or a piece of one. */
+/** The sink check: whether any text a host can see of `value` holds what the matcher looks for. */
 export function leaksSecret(value: unknown, matcher: LeakMatcher): boolean {
   let texts: string[];
   try {

@@ -98,14 +98,22 @@ describe('gateway error results', () => {
     expect(JSON.stringify(result)).not.toContain('jane@example.com');
   });
 
-  it('drop a request id that holds a piece of the key', async () => {
-    // The key's own hex-looking piece as the id: redaction changes it, and the changed value is no id.
-    const fetchImpl = (async () =>
-      new Response('{}', { status: 500, headers: { 'x-request-id': 'deadbeef00112233' } })) as typeof fetch;
-    const gw = createWooCommerceGateway({ consumerKey: 'deadbeef00112233-key-0', consumerSecret: SECRET, shopUrl: SHOP, fetchImpl, retryBudgetMs: 0 });
+  it('drop a request id that holds the key', async () => {
+    // The key itself, in the form of an id: redaction changes it, and the changed value is no id.
+    const consumerKey = 'deadbeef00112233aabbccdd';
+    const fetchImpl = (async () => new Response('{}', { status: 500, headers: { 'x-request-id': consumerKey } })) as typeof fetch;
+    const gw = createWooCommerceGateway({ consumerKey, consumerSecret: SECRET, shopUrl: SHOP, fetchImpl, retryBudgetMs: 0 });
     const result = await gw.callTool('get_order', { orderId: 1 });
     expect(result.failure).toEqual({ httpStatus: 500 });
-    expect(JSON.stringify(result)).not.toContain('deadbeef0011');
+    expect(JSON.stringify(result)).not.toContain(consumerKey);
+  });
+
+  it('keep a request id that only shares a piece with the key', async () => {
+    const fetchImpl = (async () =>
+      new Response('{}', { status: 500, headers: { 'x-request-id': 'deadbeef00112233' } })) as typeof fetch;
+    const gw = createWooCommerceGateway({ consumerKey: 'deadbeef00112233aabbccdd', consumerSecret: SECRET, shopUrl: SHOP, fetchImpl, retryBudgetMs: 0 });
+    const result = await gw.callTool('get_order', { orderId: 1 });
+    expect(result.failure).toEqual({ httpStatus: 500, requestId: 'deadbeef00112233' });
   });
 
   it('have no metadata when the cause is not the upstream API', async () => {
