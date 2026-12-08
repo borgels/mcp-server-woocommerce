@@ -86,11 +86,13 @@ describe('package', () => {
     expect(headings).toContain(pkg.version);
   });
 
-  it('has the shared documents and README sections', () => {
+  it('has the shared documents, and the README and docs sections', () => {
     for (const file of ['README.md', 'CHANGELOG.md', 'LICENSE', 'SECURITY.md', 'CONTRIBUTING.md', '.env.example']) {
       expect(exists(file), file).toBe(true);
     }
-    const sections = [...read('README.md').matchAll(/^## (.+)$/gm)].map(m => m[1]?.trim());
+    // The README is short; the details are in docs/. A section may be in either.
+    const docs = exists('docs') ? readdirSync(join(root, 'docs')).filter(f => f.endsWith('.md')).map(f => `docs/${f}`) : [];
+    const sections = ['README.md', ...docs].flatMap(file => [...read(file).matchAll(/^#{1,2} (.+)$/gm)].map(m => m[1]?.trim()));
     for (const section of [
       'Tools',
       'Quick start',
@@ -102,7 +104,7 @@ describe('package', () => {
       'Releasing',
       'License',
     ]) {
-      expect(sections, `README section "${section}"`).toContain(section);
+      expect(sections, `README or docs section "${section}"`).toContain(section);
     }
   });
 });

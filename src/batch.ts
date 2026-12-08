@@ -26,7 +26,7 @@ import { z } from 'zod/v4';
  *   of a row that are safe to log, and the answer's `items[].index` ties each outcome to its row.
  */
 
-/** The most rows one call may carry. Documented in the README; a tool may lower it for its API, never raise it. */
+/** The most rows one call may carry. Documented in docs/tools.md; a tool may lower it for its API, never raise it. */
 export const MAX_BATCH_ITEMS = 200;
 
 /** Rows sent at the same time when the API has no batch endpoint. Small, so no vendor's rate limit is hit by one call. */
