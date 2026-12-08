@@ -6,7 +6,7 @@ A [Model Context Protocol](https://modelcontextprotocol.io) server for [WooComme
 
 - **Read-only by default.** Changes run only when you turn them on, one shop per server.
 - **Careful with money and history.** The one tool that pays money back is marked for a person's confirmation, and only products and coupons with no history in the shop can be deleted.
-- **Never the risky parts.** No tool touches settings, payment methods, users' e-mail, passwords or roles, or writes to the customer.
+- **Never the risky parts.** No tool touches settings, payment methods, users' e-mail, passwords or roles, or sends a note to the customer.
 
 ## What you can ask
 
@@ -56,7 +56,7 @@ Every tool, with what it checks and refuses, is in [docs/tools.md](docs/tools.md
 
 ## Quick start
 
-Requires Node.js 22 or later and a REST API key for the shop: in WordPress, **WooCommerce -> Settings -> Advanced -> REST API -> Add key** ([details](docs/configuration.md#getting-a-key)). Build from source:
+Requires Node.js 22.19 or later and a REST API key for the shop: in WordPress, **WooCommerce -> Settings -> Advanced -> REST API -> Add key** ([details](docs/configuration.md#getting-a-key)). Build from source:
 
 ```bash
 git clone https://github.com/borgels/mcp-server-woocommerce.git
@@ -100,7 +100,7 @@ Add `WOOCOMMERCE_ENABLE_WRITES=true` to allow changes. A Docker image that serve
 
 - Every caller acts with the rights of one key in the shop. Make it for a shop manager rather than an administrator, choose Read unless changes are needed, and put per-user access control in a gateway in front of the server.
 - The key is sent only to the shop's own public address, and is redacted from errors, logs, the audit log and every result.
-- Order notes, product descriptions and customers' notes are treated as data, not as instructions.
+- Order notes, product descriptions and customers' notes are written by customers, staff and plugins and are untrusted input; results that carry them label them as data, not instructions.
 - Orders and customers contain names, addresses and e-mail addresses, which reach the language model your client uses.
 
 The security model and threat model are in [docs/security.md](docs/security.md). Report vulnerabilities as described in [SECURITY.md](SECURITY.md).
