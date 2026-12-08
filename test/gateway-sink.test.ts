@@ -1,4 +1,4 @@
-// The sink check (README, "Threat model"): every output is checked in its final form. The tool list, audit records
+// The sink check (docs/security.md, "Threat model"): every output is checked in its final form. The tool list, audit records
 // and construction errors hold no piece of 6 characters of the key; a result never holds the whole key (a result is
 // matched against whole secrets only, see test/gateway-whole-secret.test.ts). The round-7 counterexamples and keys
 // spliced from real outputs.
