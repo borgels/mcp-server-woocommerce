@@ -23,15 +23,14 @@ export const SALES_PER_PAGE = 100;
 export const SALES_PAGES = 10;
 
 /**
- * The statuses counted as a sale: paid and being handled (processing), done (completed), and waiting for a payment the
- * customer has chosen to make outside the checkout, such as a bank transfer (on-hold). The last is counted because
- * WooCommerce's own sales reports and Analytics count it as a sale; pending (not paid), cancelled, failed, refunded,
- * trash and checkout-draft are not.
+ * The statuses counted as a sale: paid and being handled (processing) and done (completed). on-hold is not counted:
+ * the order waits for a payment that may never come (such as a bank transfer); pending (not paid), cancelled, failed,
+ * refunded, trash and checkout-draft are not counted either.
  */
-export const SALES_STATUSES = ['processing', 'completed', 'on-hold'] as const;
+export const SALES_STATUSES = ['processing', 'completed'] as const;
 
 /** The fields read from each order; nothing else is asked for. */
-const SALES_FIELDS = 'id,status,currency,total,date_created';
+const SALES_FIELDS = 'id,status,currency,total,date_created,date_created_gmt';
 
 /** An order as far as sales_by_day reads it. */
 const salesOrder = z.object({
@@ -40,6 +39,7 @@ const salesOrder = z.object({
   currency: z.string().max(10).optional(),
   total: z.union([z.string().max(40), z.number()]).optional(),
   date_created: z.string().max(40).nullable().optional(),
+  date_created_gmt: z.string().max(40).nullable().optional(),
 });
 type SalesOrder = z.infer<typeof salesOrder>;
 
@@ -69,7 +69,7 @@ export const salesByDayOutputShape = {
     .string()
     .nullable()
     .describe('ISO 4217 code of every sum: the currency most of the orders in the span are in, or null when there are none.'),
-  asOf: z.string().regex(OUTPUT_DATE).describe('Today in Denmark (Europe/Copenhagen).'),
+  asOf: z.string().regex(OUTPUT_DATE).describe("Today in the shop's time (as its orders show it), or in Denmark (Europe/Copenhagen) when no order shows it."),
   fromDate: z.string().regex(OUTPUT_DATE).describe('The first day counted.'),
   toDate: z.string().regex(OUTPUT_DATE).describe('The last day counted.'),
   complete: z
@@ -97,6 +97,34 @@ const fromCents = (cents: number): number => (cents === 0 ? 0 : cents / 100);
 /** Today in Denmark, YYYY-MM-DD. */
 export function todayInDenmark(now: Date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Copenhagen', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
+}
+
+/** A WooCommerce date without a zone (YYYY-MM-DDTHH:MM:SS) as minutes since the epoch, read as if it were UTC. */
+function minutesOf(value: unknown): number | undefined {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return undefined;
+  const ms = Date.parse(`${value}Z`);
+  return Number.isFinite(ms) ? ms / 60_000 : undefined;
+}
+
+/**
+ * The shop's offset from UTC in minutes, as the orders show it: date_created (the shop's time) less date_created_gmt,
+ * from the first order that has both (the newest, as the orders are read newest first), rounded to a quarter of an
+ * hour. Undefined when no order shows it or the difference is not a real offset.
+ */
+export function shopOffsetMinutes(orders: readonly { date_created?: string | null; date_created_gmt?: string | null }[]): number | undefined {
+  for (const order of orders) {
+    const local = minutesOf(order.date_created);
+    const gmt = minutesOf(order.date_created_gmt);
+    if (local === undefined || gmt === undefined) continue;
+    const offset = Math.round((local - gmt) / 15) * 15;
+    return Math.abs(offset) <= 14 * 60 ? offset : undefined;
+  }
+  return undefined;
+}
+
+/** Today at the given offset from UTC, YYYY-MM-DD. */
+export function todayAtOffset(offsetMinutes: number, now: Date = new Date()): string {
+  return new Date(now.getTime() + offsetMinutes * 60_000).toISOString().slice(0, 10);
 }
 
 /** The date `days` after `date` (negative for before). */
@@ -216,21 +244,30 @@ export function salesByDay(
 }
 
 /**
- * GET /orders with the counted statuses, created in the span (after the last second of the day before fromDate and
- * before the first second of the day after toDate, both in the shop's time, which is how WooCommerce reads dates
- * without a zone), newest first, 100 per page and only the fields the sums need. Up to SALES_PAGES pages; the pages
- * after the first are read together once the first has said how many there are.
+ * GET /orders with the counted statuses, created in the span (after the last second of the day before and before the
+ * first second of the day after, both in the shop's time, which is how WooCommerce reads dates without a zone), newest
+ * first, 100 per page and only the fields the sums need. Up to SALES_PAGES pages; the pages after the first are read
+ * together once the first has said how many there are.
+ *
+ * Today is the shop's: WooCommerce's REST keys do not give the shop's time zone, so it is read from the orders
+ * (date_created less date_created_gmt), and Denmark's time is used when no order shows it. With `days`, the span hangs
+ * on today, so one more day is read on each side of Denmark's span (no shop is more than a day from it) and the span is
+ * then counted from the shop's today; the orders outside it are not counted.
  */
 export async function getSalesByDay(
   client: UpstreamClient,
   input: { fromDate?: string; toDate?: string; days?: number },
-  today: string = todayInDenmark(),
+  now: Date = new Date(),
 ): Promise<SalesByDay> {
-  const { fromDate, toDate } = salesSpan(input, today);
+  const denmark = todayInDenmark(now);
+  const byDays = input.fromDate === undefined || input.toDate === undefined;
+  const read = salesSpan(input, denmark);
+  const after = byDays ? addDays(read.fromDate, -1) : read.fromDate;
+  const before = byDays ? addDays(read.toDate, 1) : read.toDate;
   const query = (pageNo: number): Record<string, QueryValue> => ({
     status: SALES_STATUSES.join(','),
-    after: `${addDays(fromDate, -1)}T23:59:59`,
-    before: `${addDays(toDate, 1)}T00:00:00`,
+    after: `${addDays(after, -1)}T23:59:59`,
+    before: `${addDays(before, 1)}T00:00:00`,
     orderby: 'date',
     order: 'desc',
     per_page: SALES_PER_PAGE,
@@ -258,5 +295,8 @@ export async function getSalesByDay(
     }
     complete = rows.length < SALES_PER_PAGE;
   }
+  const offset = shopOffsetMinutes(orders);
+  const today = offset === undefined ? denmark : todayAtOffset(offset, now);
+  const { fromDate, toDate } = salesSpan(input, today);
   return salesByDay(orders, { today, fromDate, toDate, complete });
 }

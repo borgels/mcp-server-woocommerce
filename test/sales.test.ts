@@ -4,7 +4,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Ajv } from 'ajv';
 import { createWooCommerceGateway, wooCommerceToolCatalog, type GatewayJsonObject } from '../src/gateway.js';
 import { BASE, connect, SECRET, SHOP } from './helpers.js';
-import { addDays, salesByDay, salesSpan, SALES_PAGES, todayInDenmark } from '../src/woocommerce/sales.js';
+import { WooCommerceClient } from '../src/woocommerce/client.js';
+import { addDays, getSalesByDay, salesByDay, salesSpan, SALES_PAGES, shopOffsetMinutes, todayAtOffset, todayInDenmark } from '../src/woocommerce/sales.js';
 
 const KEY = 'ck_tttt-gggg-wwww-vvvv-1';
 const originalEnv = { ...process.env };
@@ -16,7 +17,7 @@ afterEach(() => {
   process.env = { ...originalEnv };
 });
 
-type Order = { id: number; status: string; currency?: string; total?: string | number; date_created?: string | null };
+type Order = { id: number; status: string; currency?: string; total?: string | number; date_created?: string | null; date_created_gmt?: string | null };
 
 /** A shop whose GET /orders answers the given pages (1-based) with the totals headers, unless headers is false. */
 function shop(pages: Order[][], options: { headers?: boolean } = {}) {
@@ -74,10 +75,10 @@ describe('salesByDay (pure)', () => {
     expect(result).toMatchObject({ currency: 'DKK', asOf: '2026-12-14', complete: true, notInCurrency: 0 });
   });
 
-  it('counts processing, completed and on-hold, and nothing else', () => {
+  it('counts processing and completed, and nothing else (not on-hold)', () => {
     const statuses = ['processing', 'completed', 'on-hold', 'pending', 'cancelled', 'failed', 'refunded', 'trash', 'checkout-draft', 'custom-x'];
     const result = salesByDay(statuses.map((status, i) => order(i + 1, '2026-12-09', '100.00', { status })), span);
-    expect(result.totals).toEqual({ amount: 300, count: 3 });
+    expect(result.totals).toEqual({ amount: 200, count: 2 });
   });
 
   it('puts an order on the day of its date_created, and leaves out days outside the span', () => {
@@ -146,18 +147,18 @@ describe('salesByDay (pure)', () => {
 
 describe('sales_by_day (gateway)', () => {
   it('reads the counted orders of the span with only the fields it needs, and answers in the fixed form', async () => {
-    const { gw, calls } = shop([[order(11, '2026-11-02', '499.00'), order(12, '2026-11-02', '125.50', { status: 'on-hold' })]]);
+    const { gw, calls } = shop([[order(11, '2026-11-02', '499.00'), order(12, '2026-11-02', '125.50', { status: 'completed' })]]);
     const result = await gw.callTool('sales_by_day', { fromDate: '2026-11-01', toDate: '2026-11-07' });
     expect(result.isError).toBeUndefined();
     expect(Object.fromEntries(calls[0]!)).toEqual({
-      status: 'processing,completed,on-hold',
+      status: 'processing,completed',
       after: '2026-10-31T23:59:59',
       before: '2026-11-08T00:00:00',
       orderby: 'date',
       order: 'desc',
       per_page: '100',
       page: '1',
-      _fields: 'id,status,currency,total,date_created',
+      _fields: 'id,status,currency,total,date_created,date_created_gmt',
     });
     const data = result.structuredContent as Record<string, unknown>;
     expect(data).toMatchObject({
@@ -203,7 +204,38 @@ describe('sales_by_day (gateway)', () => {
     const result = await gw.callTool('sales_by_day', {});
     const today = todayInDenmark();
     expect(result.structuredContent).toMatchObject({ asOf: today, fromDate: addDays(today, -6), toDate: today, currency: null });
-    expect(calls[0]!.get('before')).toBe(`${addDays(today, 1)}T00:00:00`);
+    // One more day on each side, as the shop's today may be a day from Denmark's.
+    expect(calls[0]!.get('after')).toBe(`${addDays(today, -8)}T23:59:59`);
+    expect(calls[0]!.get('before')).toBe(`${addDays(today, 2)}T00:00:00`);
+  });
+
+  it("counts the default span from the shop's today, read from its orders", async () => {
+    // 05:30 UTC on 14.12 is still 13.12 in a shop at UTC-8, and already 14.12 in Denmark.
+    const now = new Date('2026-12-14T05:30:00Z');
+    const west = (id: number, local: string, gmt: string): Order => ({ ...order(id, '2026-12-13', '10.00'), date_created: local, date_created_gmt: gmt });
+    const rows = [
+      west(3, '2026-12-13T21:00:00', '2026-12-14T05:00:00'),
+      west(2, '2026-12-07T09:00:00', '2026-12-07T17:00:00'),
+      west(1, '2026-12-06T09:00:00', '2026-12-06T17:00:00'),
+    ];
+    const calls: URLSearchParams[] = [];
+    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
+      calls.push(new URL(String(input)).searchParams);
+      return Response.json(rows, { headers: { 'X-WP-Total': '3', 'X-WP-TotalPages': '1' } });
+    });
+    const client = new WooCommerceClient({ consumerKey: KEY, consumerSecret: SECRET, shopUrl: SHOP, maxAttempts: 1, fetchImpl: fetchImpl as unknown as typeof fetch });
+    const result = await getSalesByDay(client, { days: 7 }, now);
+    // Denmark's span is 08.12-14.12; one more day is read on each side.
+    expect(calls[0]!.get('after')).toBe('2026-12-06T23:59:59');
+    expect(calls[0]!.get('before')).toBe('2026-12-16T00:00:00');
+    expect(result).toMatchObject({ asOf: '2026-12-13', fromDate: '2026-12-07', toDate: '2026-12-13', totals: { amount: 20, count: 2 } });
+    expect(result.byDay.at(-1)).toEqual({ date: '2026-12-13', amount: 10, count: 1 });
+
+    // Without orders that show the shop's time, Denmark's today.
+    expect(shopOffsetMinutes([order(1, '2026-12-13', '1.00')])).toBeUndefined();
+    expect(shopOffsetMinutes([{ date_created: '2026-12-13T10:00:00', date_created_gmt: '2026-12-10T10:00:00' }])).toBeUndefined();
+    expect(shopOffsetMinutes([{ date_created: '2026-07-01T12:00:00', date_created_gmt: '2026-07-01T10:00:00' }])).toBe(120);
+    expect(todayAtOffset(120, new Date('2026-07-01T22:30:00Z'))).toBe('2026-07-02');
   });
 
   it('refuses mixed, half or too long spans before anything is read', async () => {
