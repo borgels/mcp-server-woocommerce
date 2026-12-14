@@ -15,7 +15,7 @@
   not subtracted. An order's day is the date of `date_created`, in the shop's
   time, and `asOf` and the default span follow the shop's today: the shop's
   offset from UTC is read from the orders (`date_created` less
-  `date_created_gmt`), as the REST keys do not give the time zone; Denmark's
+  `date_created_gmt` of an order from the last 7 days), as the REST keys do not give the time zone; Denmark's
   time when no order shows it. With `days`, one more day is read on each side.
   Sums in whole hundredths, in the currency most orders are in; orders in
   another currency are counted in `notInCurrency` only.

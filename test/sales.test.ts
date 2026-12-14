@@ -232,10 +232,22 @@ describe('sales_by_day (gateway)', () => {
     expect(result.byDay.at(-1)).toEqual({ date: '2026-12-13', amount: 10, count: 1 });
 
     // Without orders that show the shop's time, Denmark's today.
-    expect(shopOffsetMinutes([order(1, '2026-12-13', '1.00')])).toBeUndefined();
-    expect(shopOffsetMinutes([{ date_created: '2026-12-13T10:00:00', date_created_gmt: '2026-12-10T10:00:00' }])).toBeUndefined();
-    expect(shopOffsetMinutes([{ date_created: '2026-07-01T12:00:00', date_created_gmt: '2026-07-01T10:00:00' }])).toBe(120);
+    expect(shopOffsetMinutes([order(1, '2026-12-13', '1.00')], now)).toBeUndefined();
+    expect(shopOffsetMinutes([{ date_created: '2026-12-13T10:00:00', date_created_gmt: '2026-12-10T10:00:00' }], now)).toBeUndefined();
+    const july = new Date('2026-07-02T08:00:00Z');
+    expect(shopOffsetMinutes([{ date_created: '2026-07-01T12:00:00', date_created_gmt: '2026-07-01T10:00:00' }], july)).toBe(120);
     expect(todayAtOffset(120, new Date('2026-07-01T22:30:00Z'))).toBe('2026-07-02');
+  });
+
+  it('does not take the offset from an order older than 7 days, which may be from summer time', async () => {
+    // A Danish shop asked about July in December: the July orders are at UTC+2, Denmark is at UTC+1 now.
+    const now = new Date('2026-12-14T22:30:00Z');
+    const rows: Order[] = [{ ...order(1, '2026-07-10', '10.00'), date_created: '2026-07-10T09:00:00', date_created_gmt: '2026-07-10T07:00:00' }];
+    expect(shopOffsetMinutes(rows, now)).toBeUndefined();
+    const fetchImpl = vi.fn(async () => Response.json(rows, { headers: { 'X-WP-Total': '1', 'X-WP-TotalPages': '1' } }));
+    const client = new WooCommerceClient({ consumerKey: KEY, consumerSecret: SECRET, shopUrl: SHOP, maxAttempts: 1, fetchImpl: fetchImpl as unknown as typeof fetch });
+    const result = await getSalesByDay(client, { fromDate: '2026-07-01', toDate: '2026-07-31' }, now);
+    expect(result).toMatchObject({ asOf: '2026-12-14', totals: { amount: 10, count: 1 } });
   });
 
   it('refuses mixed, half or too long spans before anything is read', async () => {
