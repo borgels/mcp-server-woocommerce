@@ -106,29 +106,43 @@ function minutesOf(value: unknown): number | undefined {
   return Number.isFinite(ms) ? ms / 60_000 : undefined;
 }
 
-/** How recent an order must be for its offset from UTC to tell the shop's offset now. */
-const OFFSET_RECENT_MINUTES = 7 * 24 * 60;
+/** Denmark's offset from UTC in minutes at the given time (60 in winter, 120 in summer). */
+export function denmarkOffsetMinutes(at: Date): number {
+  const parts = Object.fromEntries(
+    new Intl.DateTimeFormat('en-US', {
+      timeZone: 'Europe/Copenhagen',
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit',
+      hour: '2-digit',
+      minute: '2-digit',
+    })
+      .formatToParts(at)
+      .map(part => [part.type, part.value]),
+  );
+  const local = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute));
+  return Math.round((local - Math.floor(at.getTime() / 60_000) * 60_000) / 60_000);
+}
 
 /**
- * The shop's offset from UTC in minutes, as the orders show it: date_created (the shop's time) less date_created_gmt,
- * from the first order that has both and was made in the last 7 days (the newest, as the orders are read newest
- * first), rounded to a quarter of an hour. Undefined when no such order shows it or the difference is not a real
- * offset; an older order may be from the other side of a change to or from summer time. It is the offset when that
- * order was made: if the clocks have changed since, today can still be wrong in the hour around midnight. The REST keys give no better source: system_status's default_timezone is PHP's, which WordPress
- * keeps at UTC.
+ * How many minutes the shop's clock is ahead of Denmark's, as the orders show it: date_created (the shop's time) less
+ * date_created_gmt is the shop's offset from UTC when the order was made, and Denmark's offset at that moment is taken
+ * from it. From the first order that has both (the newest, as the orders are read newest first), rounded to a quarter
+ * of an hour; undefined when no order shows it or the offset is not a real one. The difference, not the offset, is
+ * kept, because every European time zone changes to and from summer time at the same moment: so the shop's today
+ * stays right across a change of the clocks after the order. A shop outside Europe, whose clocks change on other
+ * days, can be a day off in the hour around midnight in the weeks between the two changes. The REST keys give no
+ * better source: system_status's default_timezone is PHP's, which WordPress keeps at UTC.
  */
-export function shopOffsetMinutes(
-  orders: readonly { date_created?: string | null; date_created_gmt?: string | null }[],
-  now: Date = new Date(),
-): number | undefined {
-  const nowMinutes = now.getTime() / 60_000;
+export function shopMinutesFromDenmark(orders: readonly { date_created?: string | null; date_created_gmt?: string | null }[]): number | undefined {
   for (const order of orders) {
     const local = minutesOf(order.date_created);
     const gmt = minutesOf(order.date_created_gmt);
     if (local === undefined || gmt === undefined) continue;
-    if (gmt < nowMinutes - OFFSET_RECENT_MINUTES || gmt > nowMinutes + 60) continue;
     const offset = Math.round((local - gmt) / 15) * 15;
-    return Math.abs(offset) <= 14 * 60 ? offset : undefined;
+    if (Math.abs(offset) > 14 * 60) return undefined;
+    return offset - denmarkOffsetMinutes(new Date(gmt * 60_000));
   }
   return undefined;
 }
@@ -261,8 +275,7 @@ export function salesByDay(
  * together once the first has said how many there are.
  *
  * Today is the shop's: WooCommerce's REST keys do not give the shop's time zone, so it is read from the orders
- * (date_created less date_created_gmt of an order from the last 7 days), and Denmark's time is used when no such
- * order shows it. With `days`, the span hangs
+ * (see shopMinutesFromDenmark), and Denmark's time is used when no order shows it. With `days`, the span hangs
  * on today, so one more day is read on each side of Denmark's span (no shop is more than a day from it) and the span is
  * then counted from the shop's today; the orders outside it are not counted.
  */
@@ -307,8 +320,8 @@ export async function getSalesByDay(
     }
     complete = rows.length < SALES_PER_PAGE;
   }
-  const offset = shopOffsetMinutes(orders, now);
-  const today = offset === undefined ? denmark : todayAtOffset(offset, now);
+  const fromDenmark = shopMinutesFromDenmark(orders);
+  const today = fromDenmark === undefined ? denmark : todayAtOffset(denmarkOffsetMinutes(now) + fromDenmark, now);
   const { fromDate, toDate } = salesSpan(input, today);
   return salesByDay(orders, { today, fromDate, toDate, complete });
 }

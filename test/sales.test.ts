@@ -5,7 +5,7 @@ import { Ajv } from 'ajv';
 import { createWooCommerceGateway, wooCommerceToolCatalog, type GatewayJsonObject } from '../src/gateway.js';
 import { BASE, connect, SECRET, SHOP } from './helpers.js';
 import { WooCommerceClient } from '../src/woocommerce/client.js';
-import { addDays, getSalesByDay, salesByDay, salesSpan, SALES_PAGES, shopOffsetMinutes, todayAtOffset, todayInDenmark } from '../src/woocommerce/sales.js';
+import { addDays, getSalesByDay, salesByDay, salesSpan, SALES_PAGES, denmarkOffsetMinutes, shopMinutesFromDenmark, todayAtOffset, todayInDenmark } from '../src/woocommerce/sales.js';
 
 const KEY = 'ck_tttt-gggg-wwww-vvvv-1';
 const originalEnv = { ...process.env };
@@ -232,22 +232,37 @@ describe('sales_by_day (gateway)', () => {
     expect(result.byDay.at(-1)).toEqual({ date: '2026-12-13', amount: 10, count: 1 });
 
     // Without orders that show the shop's time, Denmark's today.
-    expect(shopOffsetMinutes([order(1, '2026-12-13', '1.00')], now)).toBeUndefined();
-    expect(shopOffsetMinutes([{ date_created: '2026-12-13T10:00:00', date_created_gmt: '2026-12-10T10:00:00' }], now)).toBeUndefined();
-    const july = new Date('2026-07-02T08:00:00Z');
-    expect(shopOffsetMinutes([{ date_created: '2026-07-01T12:00:00', date_created_gmt: '2026-07-01T10:00:00' }], july)).toBe(120);
+    expect(shopMinutesFromDenmark([order(1, '2026-12-13', '1.00')])).toBeUndefined();
+    expect(shopMinutesFromDenmark([{ date_created: '2026-12-13T10:00:00', date_created_gmt: '2026-12-10T10:00:00' }])).toBeUndefined();
+    expect(shopMinutesFromDenmark([{ date_created: '2026-07-01T13:00:00', date_created_gmt: '2026-07-01T10:00:00' }])).toBe(60);
+    expect(denmarkOffsetMinutes(new Date('2026-07-01T10:00:00Z'))).toBe(120);
+    expect(denmarkOffsetMinutes(new Date('2026-12-01T10:00:00Z'))).toBe(60);
     expect(todayAtOffset(120, new Date('2026-07-01T22:30:00Z'))).toBe('2026-07-02');
   });
 
-  it('does not take the offset from an order older than 7 days, which may be from summer time', async () => {
-    // A Danish shop asked about July in December: the July orders are at UTC+2, Denmark is at UTC+1 now.
-    const now = new Date('2026-12-14T22:30:00Z');
-    const rows: Order[] = [{ ...order(1, '2026-07-10', '10.00'), date_created: '2026-07-10T09:00:00', date_created_gmt: '2026-07-10T07:00:00' }];
-    expect(shopOffsetMinutes(rows, now)).toBeUndefined();
-    const fetchImpl = vi.fn(async () => Response.json(rows, { headers: { 'X-WP-Total': '1', 'X-WP-TotalPages': '1' } }));
-    const client = new WooCommerceClient({ consumerKey: KEY, consumerSecret: SECRET, shopUrl: SHOP, maxAttempts: 1, fetchImpl: fetchImpl as unknown as typeof fetch });
-    const result = await getSalesByDay(client, { fromDate: '2026-07-01', toDate: '2026-07-31' }, now);
-    expect(result).toMatchObject({ asOf: '2026-12-14', totals: { amount: 10, count: 1 } });
+  it("keeps the shop's today right when the clocks have changed since the order", async () => {
+    const answer = async (rows: Order[], now: Date, input: { days?: number; fromDate?: string; toDate?: string }) => {
+      const fetchImpl = vi.fn(async () => Response.json(rows, { headers: { 'X-WP-Total': String(rows.length), 'X-WP-TotalPages': '1' } }));
+      const client = new WooCommerceClient({ consumerKey: KEY, consumerSecret: SECRET, shopUrl: SHOP, maxAttempts: 1, fetchImpl: fetchImpl as unknown as typeof fetch });
+      return getSalesByDay(client, input, now);
+    };
+    // A Danish shop on 25.10 at 23.30 (22.30 UTC, after the change to winter time), the newest order from 24.10 at UTC+2.
+    const danish: Order[] = [
+      { ...order(2, '2026-10-24', '10.00'), date_created: '2026-10-24T12:00:00', date_created_gmt: '2026-10-24T10:00:00' },
+      { ...order(1, '2026-10-19', '5.00'), date_created: '2026-10-19T12:00:00', date_created_gmt: '2026-10-19T10:00:00' },
+    ];
+    expect(await answer(danish, new Date('2026-10-25T22:30:00Z'), { days: 7 })).toMatchObject({
+      asOf: '2026-10-25',
+      fromDate: '2026-10-19',
+      toDate: '2026-10-25',
+      totals: { amount: 15, count: 2 },
+    });
+    // The same shop asked about July in December.
+    const july: Order[] = [{ ...order(1, '2026-07-10', '10.00'), date_created: '2026-07-10T09:00:00', date_created_gmt: '2026-07-10T07:00:00' }];
+    expect(await answer(july, new Date('2026-12-14T22:30:00Z'), { fromDate: '2026-07-01', toDate: '2026-07-31' })).toMatchObject({ asOf: '2026-12-14' });
+    // A Finnish shop (an hour ahead of Denmark all year) at 22.30 UTC in winter is on the next day.
+    const finnish: Order[] = [{ ...order(1, '2026-07-10', '10.00'), date_created: '2026-07-10T10:00:00', date_created_gmt: '2026-07-10T07:00:00' }];
+    expect(await answer(finnish, new Date('2026-12-14T22:30:00Z'), { fromDate: '2026-07-01', toDate: '2026-07-31' })).toMatchObject({ asOf: '2026-12-15' });
   });
 
   it('refuses mixed, half or too long spans before anything is read', async () => {
