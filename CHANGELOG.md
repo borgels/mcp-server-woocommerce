@@ -13,15 +13,12 @@
   refunded, trash or checkout-draft. The amount is the order total as
   WooCommerce shows it, VAT, shipping and fees included; partial refunds are
   not subtracted. An order's day is the date of `date_created`, in the shop's
-  time, and `asOf` and the default span follow the shop's today: the shop's
-  offset from UTC is read from the newest order (`date_created` less
-  `date_created_gmt`), as the REST keys do not give the time zone. A shop at
-  UTC+0 to +3 is taken to follow Europe's summer time, as Denmark does; others
-  keep the order's offset. Denmark's time when no order shows it. With `days`, one more day is read on each side.
-  Sums in whole hundredths, in the currency most orders are in; orders in
-  another currency are counted in `notInCurrency` only.
+  time; `asOf` and the end of the default span are today in Denmark, as the
+  REST keys do not give the shop's time zone. Sums in whole hundredths, in the
+  currency most orders are in; orders in another currency are counted in
+  `notInCurrency` only.
 - Reads `GET /orders` with the statuses and the span as filters and only the
-  fields `id,status,currency,total,date_created,date_created_gmt`, 100 per page, up to 10 pages
+  fields `id,status,currency,total,date_created`, 100 per page, up to 10 pages
   (the pages after the first together). `complete` is false past that, or when
   an order's total or date cannot be read. Not built on `GET /reports/sales`,
   which gives no currency, mixes currencies and subtracts refunds by the day

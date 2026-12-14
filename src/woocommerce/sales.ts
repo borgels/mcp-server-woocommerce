@@ -30,7 +30,7 @@ export const SALES_PAGES = 10;
 export const SALES_STATUSES = ['processing', 'completed'] as const;
 
 /** The fields read from each order; nothing else is asked for. */
-const SALES_FIELDS = 'id,status,currency,total,date_created,date_created_gmt';
+const SALES_FIELDS = 'id,status,currency,total,date_created';
 
 /** An order as far as sales_by_day reads it. */
 const salesOrder = z.object({
@@ -39,7 +39,6 @@ const salesOrder = z.object({
   currency: z.string().max(10).optional(),
   total: z.union([z.string().max(40), z.number()]).optional(),
   date_created: z.string().max(40).nullable().optional(),
-  date_created_gmt: z.string().max(40).nullable().optional(),
 });
 type SalesOrder = z.infer<typeof salesOrder>;
 
@@ -69,7 +68,7 @@ export const salesByDayOutputShape = {
     .string()
     .nullable()
     .describe('ISO 4217 code of every sum: the currency most of the orders in the span are in, or null when there are none.'),
-  asOf: z.string().regex(OUTPUT_DATE).describe("Today in the shop's time (as its orders show it), or in Denmark (Europe/Copenhagen) when no order shows it."),
+  asOf: z.string().regex(OUTPUT_DATE).describe('Today in Denmark (Europe/Copenhagen).'),
   fromDate: z.string().regex(OUTPUT_DATE).describe('The first day counted.'),
   toDate: z.string().regex(OUTPUT_DATE).describe('The last day counted.'),
   complete: z
@@ -94,68 +93,13 @@ export const salesByDayOutputShape = {
 const toCents = (value: number): number => Math.round(Number((value * 100).toFixed(6)));
 const fromCents = (cents: number): number => (cents === 0 ? 0 : cents / 100);
 
-/** Today in Denmark, YYYY-MM-DD. */
+/**
+ * Today in Denmark, YYYY-MM-DD: asOf, and the end of the default span. WooCommerce's REST keys do not give the shop's
+ * time zone (system_status's default_timezone is PHP's, which WordPress keeps at UTC), so Denmark's time is used, as
+ * the answer form says to when the system does not say otherwise. An order's day is still its day in the shop's time.
+ */
 export function todayInDenmark(now: Date = new Date()): string {
   return new Intl.DateTimeFormat('en-CA', { timeZone: 'Europe/Copenhagen', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now);
-}
-
-/** A WooCommerce date without a zone (YYYY-MM-DDTHH:MM:SS) as minutes since the epoch, read as if it were UTC. */
-function minutesOf(value: unknown): number | undefined {
-  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2})?$/.test(value)) return undefined;
-  const ms = Date.parse(`${value}Z`);
-  return Number.isFinite(ms) ? ms / 60_000 : undefined;
-}
-
-/** Denmark's offset from UTC in minutes at the given time (60 in winter, 120 in summer). */
-export function denmarkOffsetMinutes(at: Date): number {
-  const parts = Object.fromEntries(
-    new Intl.DateTimeFormat('en-US', {
-      timeZone: 'Europe/Copenhagen',
-      hourCycle: 'h23',
-      year: 'numeric',
-      month: '2-digit',
-      day: '2-digit',
-      hour: '2-digit',
-      minute: '2-digit',
-    })
-      .formatToParts(at)
-      .map(part => [part.type, part.value]),
-  );
-  const local = Date.UTC(Number(parts.year), Number(parts.month) - 1, Number(parts.day), Number(parts.hour), Number(parts.minute));
-  return Math.round((local - Math.floor(at.getTime() / 60_000) * 60_000) / 60_000);
-}
-
-/**
- * The shop's offset from UTC now, in minutes, as its orders show it. date_created (the shop's time) less
- * date_created_gmt is the shop's offset when the order was made; the first order that has both is used (the newest,
- * as the orders are read newest first), rounded to a quarter of an hour. Undefined when no order shows it or the
- * offset is not a real one.
- *
- * The clocks may have changed since that order. A shop at UTC+0 to UTC+3 is taken to be in Europe, where every time
- * zone changes to and from summer time at the same moment as Denmark: its distance from Denmark's time is kept and
- * added to Denmark's offset now. Any other shop keeps the order's offset. So a shop in a zone that changes its clocks
- * on other days than Europe can be a day off in the hour around midnight in the weeks between the two changes. The
- * REST keys give no better source: system_status's default_timezone is PHP's, which WordPress keeps at UTC.
- */
-export function shopOffsetNow(
-  orders: readonly { date_created?: string | null; date_created_gmt?: string | null }[],
-  now: Date = new Date(),
-): number | undefined {
-  for (const order of orders) {
-    const local = minutesOf(order.date_created);
-    const gmt = minutesOf(order.date_created_gmt);
-    if (local === undefined || gmt === undefined) continue;
-    const offset = Math.round((local - gmt) / 15) * 15;
-    if (Math.abs(offset) > 14 * 60) return undefined;
-    if (offset < 0 || offset > 180) return offset;
-    return offset - denmarkOffsetMinutes(new Date(gmt * 60_000)) + denmarkOffsetMinutes(now);
-  }
-  return undefined;
-}
-
-/** Today at the given offset from UTC, YYYY-MM-DD. */
-export function todayAtOffset(offsetMinutes: number, now: Date = new Date()): string {
-  return new Date(now.getTime() + offsetMinutes * 60_000).toISOString().slice(0, 10);
 }
 
 /** The date `days` after `date` (negative for before). */
@@ -275,30 +219,21 @@ export function salesByDay(
 }
 
 /**
- * GET /orders with the counted statuses, created in the span (after the last second of the day before and before the
- * first second of the day after, both in the shop's time, which is how WooCommerce reads dates without a zone), newest
- * first, 100 per page and only the fields the sums need. Up to SALES_PAGES pages; the pages after the first are read
- * together once the first has said how many there are.
- *
- * Today is the shop's: WooCommerce's REST keys do not give the shop's time zone, so it is read from the orders
- * (see shopOffsetNow), and Denmark's time is used when no order shows it. With `days`, the span hangs
- * on today, so one more day is read on each side of Denmark's span (no shop is more than a day from it) and the span is
- * then counted from the shop's today; the orders outside it are not counted.
+ * GET /orders with the counted statuses, created in the span (after the last second of the day before fromDate and
+ * before the first second of the day after toDate, both in the shop's time, which is how WooCommerce reads dates
+ * without a zone), newest first, 100 per page and only the fields the sums need. Up to SALES_PAGES pages; the pages
+ * after the first are read together once the first has said how many there are.
  */
 export async function getSalesByDay(
   client: UpstreamClient,
   input: { fromDate?: string; toDate?: string; days?: number },
-  now: Date = new Date(),
+  today: string = todayInDenmark(),
 ): Promise<SalesByDay> {
-  const denmark = todayInDenmark(now);
-  const byDays = input.fromDate === undefined || input.toDate === undefined;
-  const read = salesSpan(input, denmark);
-  const after = byDays ? addDays(read.fromDate, -1) : read.fromDate;
-  const before = byDays ? addDays(read.toDate, 1) : read.toDate;
+  const { fromDate, toDate } = salesSpan(input, today);
   const query = (pageNo: number): Record<string, QueryValue> => ({
     status: SALES_STATUSES.join(','),
-    after: `${addDays(after, -1)}T23:59:59`,
-    before: `${addDays(before, 1)}T00:00:00`,
+    after: `${addDays(fromDate, -1)}T23:59:59`,
+    before: `${addDays(toDate, 1)}T00:00:00`,
     orderby: 'date',
     order: 'desc',
     per_page: SALES_PER_PAGE,
@@ -326,8 +261,5 @@ export async function getSalesByDay(
     }
     complete = rows.length < SALES_PER_PAGE;
   }
-  const offset = shopOffsetNow(orders, now);
-  const today = offset === undefined ? denmark : todayAtOffset(offset, now);
-  const { fromDate, toDate } = salesSpan(input, today);
   return salesByDay(orders, { today, fromDate, toDate, complete });
 }

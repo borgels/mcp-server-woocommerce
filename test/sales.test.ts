@@ -4,8 +4,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { Ajv } from 'ajv';
 import { createWooCommerceGateway, wooCommerceToolCatalog, type GatewayJsonObject } from '../src/gateway.js';
 import { BASE, connect, SECRET, SHOP } from './helpers.js';
-import { WooCommerceClient } from '../src/woocommerce/client.js';
-import { addDays, getSalesByDay, salesByDay, salesSpan, SALES_PAGES, denmarkOffsetMinutes, shopOffsetNow, todayAtOffset, todayInDenmark } from '../src/woocommerce/sales.js';
+import { addDays, salesByDay, salesSpan, SALES_PAGES, todayInDenmark } from '../src/woocommerce/sales.js';
 
 const KEY = 'ck_tttt-gggg-wwww-vvvv-1';
 const originalEnv = { ...process.env };
@@ -17,7 +16,7 @@ afterEach(() => {
   process.env = { ...originalEnv };
 });
 
-type Order = { id: number; status: string; currency?: string; total?: string | number; date_created?: string | null; date_created_gmt?: string | null };
+type Order = { id: number; status: string; currency?: string; total?: string | number; date_created?: string | null };
 
 /** A shop whose GET /orders answers the given pages (1-based) with the totals headers, unless headers is false. */
 function shop(pages: Order[][], options: { headers?: boolean } = {}) {
@@ -158,7 +157,7 @@ describe('sales_by_day (gateway)', () => {
       order: 'desc',
       per_page: '100',
       page: '1',
-      _fields: 'id,status,currency,total,date_created,date_created_gmt',
+      _fields: 'id,status,currency,total,date_created',
     });
     const data = result.structuredContent as Record<string, unknown>;
     expect(data).toMatchObject({
@@ -204,69 +203,7 @@ describe('sales_by_day (gateway)', () => {
     const result = await gw.callTool('sales_by_day', {});
     const today = todayInDenmark();
     expect(result.structuredContent).toMatchObject({ asOf: today, fromDate: addDays(today, -6), toDate: today, currency: null });
-    // One more day on each side, as the shop's today may be a day from Denmark's.
-    expect(calls[0]!.get('after')).toBe(`${addDays(today, -8)}T23:59:59`);
-    expect(calls[0]!.get('before')).toBe(`${addDays(today, 2)}T00:00:00`);
-  });
-
-  it("counts the default span from the shop's today, read from its orders", async () => {
-    // 05:30 UTC on 14.12 is still 13.12 in a shop at UTC-8, and already 14.12 in Denmark.
-    const now = new Date('2026-12-14T05:30:00Z');
-    const west = (id: number, local: string, gmt: string): Order => ({ ...order(id, '2026-12-13', '10.00'), date_created: local, date_created_gmt: gmt });
-    const rows = [
-      west(3, '2026-12-13T21:00:00', '2026-12-14T05:00:00'),
-      west(2, '2026-12-07T09:00:00', '2026-12-07T17:00:00'),
-      west(1, '2026-12-06T09:00:00', '2026-12-06T17:00:00'),
-    ];
-    const calls: URLSearchParams[] = [];
-    const fetchImpl = vi.fn(async (input: string | URL | Request) => {
-      calls.push(new URL(String(input)).searchParams);
-      return Response.json(rows, { headers: { 'X-WP-Total': '3', 'X-WP-TotalPages': '1' } });
-    });
-    const client = new WooCommerceClient({ consumerKey: KEY, consumerSecret: SECRET, shopUrl: SHOP, maxAttempts: 1, fetchImpl: fetchImpl as unknown as typeof fetch });
-    const result = await getSalesByDay(client, { days: 7 }, now);
-    // Denmark's span is 08.12-14.12; one more day is read on each side.
-    expect(calls[0]!.get('after')).toBe('2026-12-06T23:59:59');
-    expect(calls[0]!.get('before')).toBe('2026-12-16T00:00:00');
-    expect(result).toMatchObject({ asOf: '2026-12-13', fromDate: '2026-12-07', toDate: '2026-12-13', totals: { amount: 20, count: 2 } });
-    expect(result.byDay.at(-1)).toEqual({ date: '2026-12-13', amount: 10, count: 1 });
-
-    // Without orders that show the shop's time, Denmark's today.
-    expect(shopOffsetNow([order(1, '2026-12-13', '1.00')], now)).toBeUndefined();
-    expect(shopOffsetNow([{ date_created: '2026-12-13T10:00:00', date_created_gmt: '2026-12-10T10:00:00' }], now)).toBeUndefined();
-    // Finland in July (UTC+3) is UTC+2 in December, as Denmark goes from +2 to +1.
-    expect(shopOffsetNow([{ date_created: '2026-07-01T13:00:00', date_created_gmt: '2026-07-01T10:00:00' }], now)).toBe(120);
-    expect(denmarkOffsetMinutes(new Date('2026-07-01T10:00:00Z'))).toBe(120);
-    expect(denmarkOffsetMinutes(new Date('2026-12-01T10:00:00Z'))).toBe(60);
-    expect(todayAtOffset(120, new Date('2026-07-01T22:30:00Z'))).toBe('2026-07-02');
-  });
-
-  it("keeps the shop's today right when the clocks have changed since the order", async () => {
-    const answer = async (rows: Order[], now: Date, input: { days?: number; fromDate?: string; toDate?: string }) => {
-      const fetchImpl = vi.fn(async () => Response.json(rows, { headers: { 'X-WP-Total': String(rows.length), 'X-WP-TotalPages': '1' } }));
-      const client = new WooCommerceClient({ consumerKey: KEY, consumerSecret: SECRET, shopUrl: SHOP, maxAttempts: 1, fetchImpl: fetchImpl as unknown as typeof fetch });
-      return getSalesByDay(client, input, now);
-    };
-    // A Danish shop on 25.10 at 23.30 (22.30 UTC, after the change to winter time), the newest order from 24.10 at UTC+2.
-    const danish: Order[] = [
-      { ...order(2, '2026-10-24', '10.00'), date_created: '2026-10-24T12:00:00', date_created_gmt: '2026-10-24T10:00:00' },
-      { ...order(1, '2026-10-19', '5.00'), date_created: '2026-10-19T12:00:00', date_created_gmt: '2026-10-19T10:00:00' },
-    ];
-    expect(await answer(danish, new Date('2026-10-25T22:30:00Z'), { days: 7 })).toMatchObject({
-      asOf: '2026-10-25',
-      fromDate: '2026-10-19',
-      toDate: '2026-10-25',
-      totals: { amount: 15, count: 2 },
-    });
-    // The same shop asked about July in December.
-    const july: Order[] = [{ ...order(1, '2026-07-10', '10.00'), date_created: '2026-07-10T09:00:00', date_created_gmt: '2026-07-10T07:00:00' }];
-    expect(await answer(july, new Date('2026-12-14T22:30:00Z'), { fromDate: '2026-07-01', toDate: '2026-07-31' })).toMatchObject({ asOf: '2026-12-14' });
-    // A Finnish shop (an hour ahead of Denmark all year) at 22.30 UTC in winter is on the next day.
-    const finnish: Order[] = [{ ...order(1, '2026-07-10', '10.00'), date_created: '2026-07-10T10:00:00', date_created_gmt: '2026-07-10T07:00:00' }];
-    expect(await answer(finnish, new Date('2026-12-14T22:30:00Z'), { fromDate: '2026-07-01', toDate: '2026-07-31' })).toMatchObject({ asOf: '2026-12-15' });
-    // A shop in Tokyo (UTC+9, no summer time) keeps its offset: 15.30 UTC on 14.12 is already 15.12 there.
-    const tokyo: Order[] = [{ ...order(1, '2026-07-10', '10.00'), date_created: '2026-07-10T16:00:00', date_created_gmt: '2026-07-10T07:00:00' }];
-    expect(await answer(tokyo, new Date('2026-12-14T15:30:00Z'), { fromDate: '2026-07-01', toDate: '2026-07-31' })).toMatchObject({ asOf: '2026-12-15' });
+    expect(calls[0]!.get('before')).toBe(`${addDays(today, 1)}T00:00:00`);
   });
 
   it('refuses mixed, half or too long spans before anything is read', async () => {
