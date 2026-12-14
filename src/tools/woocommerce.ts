@@ -23,6 +23,7 @@ import {
   WOO_BATCH_CHUNK,
 } from '../woocommerce/batches.js';
 import { leaksSecret } from '../key-admission.js';
+import { getSalesByDay, SALES_DEFAULT_DAYS, SALES_MAX_DAYS, salesArgsRefusal, salesByDayOutputShape } from '../woocommerce/sales.js';
 import {
   addOrderNote,
   checkConnection,
@@ -297,6 +298,23 @@ export const WOOCOMMERCE_TOOLS: ToolDefinition[] = [
       return String(input.dateMax) < String(input.dateMin) ? 'dateMax is before dateMin.' : undefined;
     },
     handler: async (client, input) => getSalesReport(client, input),
+  }),
+  defineTool({
+    name: 'woocommerce_sales_by_day',
+    title: 'Sales per day (WooCommerce)',
+    description: `What the shop has sold, per day: the number of orders and their totals added up, for every day from fromDate to toDate (both included, at most ${SALES_MAX_DAYS} days) or for the last number of days given in days (default ${SALES_DEFAULT_DAYS}, today included). Counted are orders with the status processing, completed or on-hold (on-hold as in WooCommerce's own sales reports: waiting for a payment such as a bank transfer); pending, cancelled, failed, refunded, deleted and draft orders are not. The amount is the order total as WooCommerce shows it, VAT, shipping and fees included; a partial refund on a counted order is not subtracted. An order's day is the day it was created, in the shop's time. All sums are in one currency, the one most of the orders are in; orders in another currency are only counted in notInCurrency. Only sums: no orders, customers or products.`,
+    inputShape: {
+      fromDate: dateSchema.optional().describe('First day, YYYY-MM-DD. Give it with toDate.'),
+      toDate: dateSchema.optional().describe('Last day, YYYY-MM-DD, included.'),
+      days: z.number().int().min(1).max(SALES_MAX_DAYS).optional().describe(`The last days to and with today (default ${SALES_DEFAULT_DAYS}). Instead of fromDate and toDate.`),
+    },
+    outputShape: salesByDayOutputShape,
+    annotations: READ_TOOL_ANNOTATIONS,
+    returnsUpstreamContent: false,
+    summary: 'Summed sales per day.',
+    upstream: [{ access: 'read', method: 'GET', path: '/orders' }],
+    check: salesArgsRefusal,
+    handler: async (client, input) => getSalesByDay(client, input),
   }),
   defineTool({
     name: 'woocommerce_list_orders',
