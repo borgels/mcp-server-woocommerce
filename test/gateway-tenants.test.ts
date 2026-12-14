@@ -184,6 +184,7 @@ describe('per-instance redaction', () => {
 const SAMPLE_INPUTS: Record<string, GatewayJsonObject> = {
   check_connection: {},
   get_sales_report: { period: 'month' },
+  sales_by_day: { days: 7 },
   list_orders: { status: 'processing', after: '2026-11-01' },
   get_order: { orderId: 12 },
   list_order_notes: { orderId: 12 },

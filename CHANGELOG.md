@@ -1,5 +1,29 @@
 # Changelog
 
+## 0.7.0
+
+- New read tool `woocommerce_sales_by_day` ("What have we sold this week?"),
+  with a fixed answer form (`outputSchema` and `structuredContent`):
+  `currency, asOf, fromDate, toDate, complete, notInCurrency,
+  totals {amount, count}, byDay [{date, amount, count}]`, every day of the span
+  included, also days without sales. Input `fromDate` and `toDate` (both
+  included, at most 31 days) or `days` (1-31, default 7, today included).
+- Counted: orders with status processing or completed (paid); not on-hold
+  (waiting for a payment that may not come), pending, cancelled, failed,
+  refunded, trash or checkout-draft. The amount is the order total as
+  WooCommerce shows it, VAT, shipping and fees included; partial refunds are
+  not subtracted. An order's day is the date of `date_created`, in the shop's
+  time; `asOf` and the end of the default span are today in Denmark, as the
+  REST keys do not give the shop's time zone. Sums in whole hundredths, in the
+  currency most orders are in; orders in another currency are counted in
+  `notInCurrency` only.
+- Reads `GET /orders` with the statuses and the span as filters and only the
+  fields `id,status,currency,total,date_created`, 100 per page, up to 10 pages
+  (the pages after the first together). `complete` is false past that, or when
+  an order's total or date cannot be read. Not built on `GET /reports/sales`,
+  which gives no currency, mixes currencies and subtracts refunds by the day
+  they were made.
+
 ## 0.6.1
 
 - Redaction of answers: only whole secrets and their encoded forms (as they

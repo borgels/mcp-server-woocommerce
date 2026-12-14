@@ -17,6 +17,11 @@ The answers below are shortened. The shop, customers and numbers are made up.
 
 Uses `woocommerce_get_sales_report`.
 
+**"What have we sold this week?"**
+> 212 orders for 86,430.50 since Monday. Thursday was the best day, with 51 orders for 21,120.00.
+
+Uses `woocommerce_sales_by_day`.
+
 **"Which orders have been on hold for more than three days?"**
 > 5 orders: #10412 (Harbour Foods, 6 days), #10398, #10377, #10371 and #10366. Three of them wait for payment.
 
@@ -46,7 +51,7 @@ Uses `woocommerce_list_coupons`.
 
 | Area | What the assistant can do |
 |---|---|
-| Sales | Totals for a period: sales, orders, items, tax, shipping, refunds, discounts |
+| Sales | Totals for a period: sales, orders, items, tax, shipping, refunds, discounts; orders and sales per day |
 | Orders | Read orders, notes and refunds; change status, add a private note, record a refund, pay a refund back through the payment gateway |
 | Products | Read; create drafts, update, also many at once; move an unsold product to the trash |
 | Customers | Read; update name, addresses and phone, also many at once |
