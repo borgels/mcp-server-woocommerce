@@ -5,7 +5,7 @@ import { Ajv } from 'ajv';
 import { createWooCommerceGateway, wooCommerceToolCatalog, type GatewayJsonObject } from '../src/gateway.js';
 import { BASE, connect, SECRET, SHOP } from './helpers.js';
 import { WooCommerceClient } from '../src/woocommerce/client.js';
-import { addDays, getSalesByDay, salesByDay, salesSpan, SALES_PAGES, denmarkOffsetMinutes, shopMinutesFromDenmark, todayAtOffset, todayInDenmark } from '../src/woocommerce/sales.js';
+import { addDays, getSalesByDay, salesByDay, salesSpan, SALES_PAGES, denmarkOffsetMinutes, shopOffsetNow, todayAtOffset, todayInDenmark } from '../src/woocommerce/sales.js';
 
 const KEY = 'ck_tttt-gggg-wwww-vvvv-1';
 const originalEnv = { ...process.env };
@@ -232,9 +232,10 @@ describe('sales_by_day (gateway)', () => {
     expect(result.byDay.at(-1)).toEqual({ date: '2026-12-13', amount: 10, count: 1 });
 
     // Without orders that show the shop's time, Denmark's today.
-    expect(shopMinutesFromDenmark([order(1, '2026-12-13', '1.00')])).toBeUndefined();
-    expect(shopMinutesFromDenmark([{ date_created: '2026-12-13T10:00:00', date_created_gmt: '2026-12-10T10:00:00' }])).toBeUndefined();
-    expect(shopMinutesFromDenmark([{ date_created: '2026-07-01T13:00:00', date_created_gmt: '2026-07-01T10:00:00' }])).toBe(60);
+    expect(shopOffsetNow([order(1, '2026-12-13', '1.00')], now)).toBeUndefined();
+    expect(shopOffsetNow([{ date_created: '2026-12-13T10:00:00', date_created_gmt: '2026-12-10T10:00:00' }], now)).toBeUndefined();
+    // Finland in July (UTC+3) is UTC+2 in December, as Denmark goes from +2 to +1.
+    expect(shopOffsetNow([{ date_created: '2026-07-01T13:00:00', date_created_gmt: '2026-07-01T10:00:00' }], now)).toBe(120);
     expect(denmarkOffsetMinutes(new Date('2026-07-01T10:00:00Z'))).toBe(120);
     expect(denmarkOffsetMinutes(new Date('2026-12-01T10:00:00Z'))).toBe(60);
     expect(todayAtOffset(120, new Date('2026-07-01T22:30:00Z'))).toBe('2026-07-02');
@@ -263,6 +264,9 @@ describe('sales_by_day (gateway)', () => {
     // A Finnish shop (an hour ahead of Denmark all year) at 22.30 UTC in winter is on the next day.
     const finnish: Order[] = [{ ...order(1, '2026-07-10', '10.00'), date_created: '2026-07-10T10:00:00', date_created_gmt: '2026-07-10T07:00:00' }];
     expect(await answer(finnish, new Date('2026-12-14T22:30:00Z'), { fromDate: '2026-07-01', toDate: '2026-07-31' })).toMatchObject({ asOf: '2026-12-15' });
+    // A shop in Tokyo (UTC+9, no summer time) keeps its offset: 15.30 UTC on 14.12 is already 15.12 there.
+    const tokyo: Order[] = [{ ...order(1, '2026-07-10', '10.00'), date_created: '2026-07-10T16:00:00', date_created_gmt: '2026-07-10T07:00:00' }];
+    expect(await answer(tokyo, new Date('2026-12-14T15:30:00Z'), { fromDate: '2026-07-01', toDate: '2026-07-31' })).toMatchObject({ asOf: '2026-12-15' });
   });
 
   it('refuses mixed, half or too long spans before anything is read', async () => {

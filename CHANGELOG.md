@@ -13,11 +13,11 @@
   refunded, trash or checkout-draft. The amount is the order total as
   WooCommerce shows it, VAT, shipping and fees included; partial refunds are
   not subtracted. An order's day is the date of `date_created`, in the shop's
-  time, and `asOf` and the default span follow the shop's today: how far the
-  shop's clock is from Denmark's is read from the newest order (`date_created`
-  less `date_created_gmt`), as the REST keys do not give the time zone, and
-  added to Denmark's time now, so a change to or from summer time is followed;
-  Denmark's time when no order shows it. With `days`, one more day is read on each side.
+  time, and `asOf` and the default span follow the shop's today: the shop's
+  offset from UTC is read from the newest order (`date_created` less
+  `date_created_gmt`), as the REST keys do not give the time zone. A shop at
+  UTC+0 to +3 is taken to follow Europe's summer time, as Denmark does; others
+  keep the order's offset. Denmark's time when no order shows it. With `days`, one more day is read on each side.
   Sums in whole hundredths, in the currency most orders are in; orders in
   another currency are counted in `notInCurrency` only.
 - Reads `GET /orders` with the statuses and the span as filters and only the
