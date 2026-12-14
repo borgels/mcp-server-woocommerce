@@ -109,7 +109,10 @@ function minutesOf(value: unknown): number | undefined {
 /**
  * The shop's offset from UTC in minutes, as the orders show it: date_created (the shop's time) less date_created_gmt,
  * from the first order that has both (the newest, as the orders are read newest first), rounded to a quarter of an
- * hour. Undefined when no order shows it or the difference is not a real offset.
+ * hour. Undefined when no order shows it or the difference is not a real offset. It is the offset when that order was
+ * made: if the clocks have changed since (summer time) and no order has come in after, today can be wrong in the hour
+ * around midnight. The REST keys give no better source: system_status's default_timezone is PHP's, which WordPress
+ * keeps at UTC.
  */
 export function shopOffsetMinutes(orders: readonly { date_created?: string | null; date_created_gmt?: string | null }[]): number | undefined {
   for (const order of orders) {
